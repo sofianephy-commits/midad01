@@ -123,20 +123,29 @@ function RoomPageView() {
     [queryClient, roomId],
   );
 
-  // Pages added, renamed, reordered or removed by anyone in the room.
+  const refreshMembers = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: ["room-members", roomId] }),
+    [queryClient, roomId],
+  );
+
+  // Pages and membership changed by anyone in the room.
   useEffect(() => {
     const filter = `room_id=eq.${roomId}`;
     const channel = supabase
       .channel(`pages-${roomId}-${Math.random().toString(36).slice(2)}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "room_pages", filter }, () => void refreshPages())
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "room_pages", filter }, () => void refreshPages())
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "room_members", filter }, () => void refreshMembers())
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "room_members", filter }, () => void refreshMembers())
       .subscribe((status) => {
-        if (status === "SUBSCRIBED") void refreshPages();
+        if (status !== "SUBSCRIBED") return;
+        void refreshPages();
+        void refreshMembers();
       });
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [roomId, refreshPages]);
+  }, [roomId, refreshPages, refreshMembers]);
 
   async function guarded(action: () => Promise<void>) {
     try {

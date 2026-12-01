@@ -44,6 +44,7 @@ export default function Board({ roomId, pageId, canEdit, handleRef, onSaveState,
   const [attempt, setAttempt] = useState(0);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const lastSeen = useRef(new Map<string, number>());
   const pending = useRef(new Map<string, ExcalidrawElement>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -244,7 +245,9 @@ export default function Board({ roomId, pageId, canEdit, handleRef, onSaveState,
   const handleChange = useCallback(
     (elements: readonly ExcalidrawElement[], _state: unknown, files: BinaryFiles) => {
       let queued = false;
+      let visible = 0;
       for (const el of elements) {
+        if (!el.isDeleted) visible++;
         const seen = lastSeen.current.get(el.id);
         if (seen !== undefined && el.version <= seen) continue;
         lastSeen.current.set(el.id, el.version);
@@ -253,6 +256,7 @@ export default function Board({ roomId, pageId, canEdit, handleRef, onSaveState,
           queued = true;
         }
       }
+      containerRef.current?.setAttribute("data-elements", String(visible));
       if (queued) {
         saveStateRef.current("saving");
         if (!timer.current) {
@@ -344,7 +348,12 @@ export default function Board({ roomId, pageId, canEdit, handleRef, onSaveState,
 
   return (
     // The drawing surface keeps its own left-to-right layout so numbers and equations read correctly.
-    <div className="h-full w-full" data-testid="board">
+    <div
+      ref={containerRef}
+      className="h-full w-full"
+      data-testid="board"
+      data-elements={initial.filter((el) => !el.isDeleted).length}
+    >
       <Excalidraw
         excalidrawAPI={(api) => {
           apiRef.current = api;
