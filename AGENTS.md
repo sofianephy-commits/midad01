@@ -28,3 +28,14 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules (Midad whiteboard)
+
+- Board engine is `@excalidraw/excalidraw` (MIT), loaded only through `React.lazy` from `src/components/board/Board.tsx`. Why: browser-only; chosen over tldraw, which needs a paid production licence.
+- Every drawing write goes through the `save_elements` database function; `page_elements` has no direct write grant. Why: permissions must be enforced on the server, and the function resolves conflicts.
+- Conflict rule is higher `version` wins, lower `versionNonce` on ties; `src/lib/board-sync.ts` and `save_elements` must stay identical. Why: all devices converge and replays after reconnect are idempotent.
+- Room roles live in `room_members` and change only through SECURITY DEFINER functions, never a client insert/update. Why: a participant must not promote themselves.
+- Pages are soft-deleted (`deleted_at`). Why: realtime DELETE events cannot be filtered per room.
+- Board images live in the private `room-files` bucket at `<room_id>/<file_id>`; limits are constants in `src/lib/rooms.ts` and the bucket settings. Why: storage policies read the room id from the path.
+- All interface text goes through `src/lib/i18n.tsx` (ar + en); layout uses logical classes (`ms-`, `end-`, `border-s`). Why: RTL and LTR must both work.
+- Schema changes go through the migration tool, which writes `drizzle/migrations/`.
