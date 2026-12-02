@@ -85,9 +85,35 @@ export type Database = {
         }
         Relationships: []
       }
+      room_access: {
+        Row: {
+          access_code: string
+          room_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          access_code: string
+          room_id: string
+        }
+        Update: {
+          access_code?: string
+          room_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "room_access_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: true
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       room_members: {
         Row: {
+          hand_raised_at: string | null
           joined_at: string
+          perms: NonNullable<Json>
           role: string
           room_id: string
           status: string
@@ -95,14 +121,18 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          hand_raised_at?: string | null
           joined_at?: string
+          perms?: NonNullable<Json>
           role?: string
           room_id: string
           status?: string
           user_id: string
         }
         Update: {
+          hand_raised_at?: string | null
           joined_at?: string
+          perms?: NonNullable<Json>
           role?: string
           room_id?: string
           status?: string
@@ -118,6 +148,52 @@ export type Database = {
           },
           {
             foreignKeyName: "room_members_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      room_messages: {
+        Row: {
+          body: string
+          created_at: string
+          deleted_at: string | null
+          deleted_by: string | null
+          id: string
+          room_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          deleted_at?: string | null
+          deleted_by?: string | null
+          id?: string
+          room_id: string
+          user_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          deleted_at?: string | null
+          deleted_by?: string | null
+          id?: string
+          room_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "room_messages_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "room_messages_user_id_fkey"
             columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "profiles"
@@ -166,29 +242,50 @@ export type Database = {
       }
       rooms: {
         Row: {
+          chat_enabled: boolean
           created_at: string
+          force_follow: boolean
+          has_code: boolean
           id: string
           invite_token: string
           is_locked: boolean
+          is_private: boolean
           name: string
           owner_id: string
+          presenter_id: string | null
+          session_active: boolean
+          tools_enabled: boolean
         }
         ComputedFields: never
         Insert: {
+          chat_enabled?: boolean
           created_at?: string
+          force_follow?: boolean
+          has_code?: boolean
           id?: string
           invite_token?: string
           is_locked?: boolean
+          is_private?: boolean
           name: string
           owner_id: string
+          presenter_id?: string | null
+          session_active?: boolean
+          tools_enabled?: boolean
         }
         Update: {
+          chat_enabled?: boolean
           created_at?: string
+          force_follow?: boolean
+          has_code?: boolean
           id?: string
           invite_token?: string
           is_locked?: boolean
+          is_private?: boolean
           name?: string
           owner_id?: string
+          presenter_id?: string | null
+          session_active?: boolean
+          tools_enabled?: boolean
         }
         Relationships: [
           {
@@ -205,11 +302,50 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      assert_can_manage: {
+        Args: { _room: string; _user: string }
+        Returns: string
+      }
+      can_use_room_topic: {
+        Args: { _send: boolean; _topic: string }
+        Returns: boolean
+      }
+      delete_message: { Args: { _id: string }; Returns: undefined }
+      enter_room: { Args: { _code?: string; _token: string }; Returns: Json }
+      is_room_manager: { Args: { _room: string }; Returns: boolean }
       join_room: { Args: { _token: string }; Returns: string }
+      member_can: { Args: { _perm: string; _room: string }; Returns: boolean }
+      room_role_rank: { Args: { _role: string }; Returns: number }
       save_elements: {
         Args: { _elements: Json; _page_id: string }
         Returns: number
       }
+      send_message: { Args: { _body: string; _room: string }; Returns: string }
+      set_hand: {
+        Args: { _raised: boolean; _room: string; _user: string }
+        Returns: undefined
+      }
+      set_member_perms: {
+        Args: { _perms: Json; _room: string; _user: string }
+        Returns: undefined
+      }
+      set_member_role: {
+        Args: { _role: string; _room: string; _user: string }
+        Returns: undefined
+      }
+      set_member_status: {
+        Args: { _room: string; _status: string; _user: string }
+        Returns: undefined
+      }
+      set_room_access_code: {
+        Args: { _code: string; _room: string }
+        Returns: undefined
+      }
+      set_room_settings: {
+        Args: { _room: string; _settings: Json }
+        Returns: undefined
+      }
+      try_uuid: { Args: { _v: string }; Returns: string }
       user_editable_room_ids: {
         Args: Record<PropertyKey, never>
         Returns: string[]
