@@ -21,7 +21,7 @@ export function openDb(path = config.dbPath) {
     CREATE TABLE IF NOT EXISTS rooms (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       invite_token TEXT UNIQUE NOT NULL, visibility TEXT NOT NULL DEFAULT 'private',
-      passcode TEXT, locked INTEGER NOT NULL DEFAULT 0, waiting INTEGER NOT NULL DEFAULT 0, chat_off INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+      passcode TEXT, locked INTEGER NOT NULL DEFAULT 0, waiting INTEGER NOT NULL DEFAULT 0, chat_off INTEGER NOT NULL DEFAULT 0, mic_lock INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS members (
       room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

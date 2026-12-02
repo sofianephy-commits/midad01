@@ -1,15 +1,15 @@
 // Server-side role -> capability table. The WebSocket layer enforces this; the UI only mirrors it.
 export const ROLES = ["owner", "host", "cohost", "participant", "viewer"];
 // Permission keys a host can toggle per member (overrides are stored per member as JSON).
-export const PERM_KEYS = ["tools", "draw", "erase", "text", "shapes", "upload", "move", "editAll", "pages", "chat", "export"];
+export const PERM_KEYS = ["tools", "draw", "erase", "text", "shapes", "upload", "move", "editAll", "pages", "chat", "export", "mic", "camera", "screen"];
 const ALL = Object.fromEntries(PERM_KEYS.map((k) => [k, true]));
-const BASE = { tools: true, draw: true, erase: true, text: true, shapes: true, upload: true, move: true, editAll: false, pages: false, chat: true, export: true };
+const BASE = { tools: true, draw: true, erase: true, text: true, shapes: true, upload: true, move: true, editAll: false, pages: false, chat: true, export: true, mic: true, camera: true, screen: false };
 const DEFAULTS = {
   owner: { ...ALL, manage: true, deleteRoom: true },
   host: { ...ALL, manage: true },
   cohost: { ...ALL, manage: true },
   participant: BASE,
-  viewer: { ...Object.fromEntries(PERM_KEYS.map((k) => [k, false])), chat: true, export: true },
+  viewer: { ...Object.fromEntries(PERM_KEYS.map((k) => [k, false])), chat: true, export: true, mic: false, camera: false, screen: false },
 };
 // Effective permissions = role defaults + per-member overrides. Managers cannot be restricted by overrides.
 export function perms(role, overrides = {}) {

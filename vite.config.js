@@ -4,5 +4,5 @@ export default defineConfig({
   plugins: [react()],
   define: { "process.env.IS_PREACT": JSON.stringify("false") },
   server: { proxy: { "/api": "http://localhost:8787", "/ws": { target: "ws://localhost:8787", ws: true } } },
-  build: { chunkSizeWarningLimit: 4000 },
+  build: { rollupOptions: { maxParallelFileOps: 1, cache: false }, chunkSizeWarningLimit: 4000, reportCompressedSize: false, minify: process.env.MINIFY === "0" ? false : "esbuild" },
 });

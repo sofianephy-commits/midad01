@@ -1,9 +1,9 @@
-- [x] Accounts, login/logout, password reset (link printed in server log, no SMTP)
-- [x] Rooms dashboard: create, open, delete, invite link, passcode, lock
-- [x] Excalidraw board, AR/EN + RTL, realtime sync, autosave, reconnect merge, cursors, pages, PNG export, image upload
-- [x] Roles owner/host/cohost/participant/viewer enforced on server (tests)
-- [x] PDF import (each page becomes a board page), LaTeX (MathJax), video embeds (Excalidraw web-embed tool), laser pointer (tool K, visible to others)
-- [ ] PDF export tested end to end
-- [x] Granular per-tool permissions (server enforced), waiting room, chat (host delete, disable), raise hand, follow-host view
-- [ ] Voice/video via LiveKit OSS, screen share
-- [ ] Acceptance tests with host + 2 participants
+- [x] Accounts, login/logout, password reset (link in server log, no SMTP)
+- [x] Rooms: create, open, delete, invite link, passcode, lock, waiting room
+- [x] Board (Excalidraw): tools, multi-page, realtime sync, autosave, reconnect merge, cursors, image upload, PDF import, LaTeX, laser pointer, PNG/PDF export, AR/EN RTL
+- [x] Roles + granular per-member permissions, enforced on the server (tests)
+- [x] Chat, raise hand, follow-host view, end session
+- [x] Audio via LiveKit (server-issued tokens, server-enforced mic permission, mute now vs block mic, invite-to-speak that the user must accept, pre-join mic test) - verified against a real LiveKit server
+- [x] Cloud backup of the database to free Postgres (restore tested with a fake store; not yet against a real Postgres)
+- [ ] Video + screen share: code present, off by default (ENABLE_VIDEO=1), untested
+- [ ] Acceptance run with host + 2 real people on real devices, phones/touch

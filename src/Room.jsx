@@ -3,11 +3,12 @@ import { Excalidraw, reconcileElements, exportToBlob, CaptureUpdateAction, conve
 import "@excalidraw/excalidraw/index.css";
 import { api, getToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
+import Av from "./Av.jsx";
 import { renderPdf, latexToSvg, exportPagesPdf } from "./tools.js";
 
 const COLORS = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599"];
 const colorOf = (id) => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
-const PERM_KEYS = ["tools", "draw", "erase", "text", "shapes", "upload", "move", "editAll", "pages", "chat", "export"];
+const PERM_KEYS = ["tools", "draw", "erase", "text", "shapes", "upload", "move", "editAll", "pages", "chat", "export", "mic", "camera", "screen"];
 const NO_PERMS = {};
 
 export default function Room({ roomId, user }) {
@@ -34,6 +35,7 @@ export default function Room({ roomId, user }) {
   const [shareView, setShareView] = useState(false);
   const [follow, setFollow] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [avEvent, setAvEvent] = useState(null);
 
   const ws = useRef(null); const scenes = useRef(new Map()); const sent = useRef(new Map()); const sentFiles = useRef(new Set());
   const cur = useRef(null); const applying = useRef(false); const permsRef = useRef(perms);
@@ -127,6 +129,7 @@ export default function Room({ roomId, user }) {
         } else if (m.t === "chat") { setChat((c) => [...c.slice(-199), m.msg]);
         } else if (m.t === "chat-deleted") { setChat((c) => c.filter((x) => x.id !== m.id));
         } else if (m.t === "knock") { flash(t.knock + m.name); refreshMembers();
+        } else if (m.t === "muted-by-host" || m.t === "mic-invite") { setAvEvent({ ...m, n: Math.random() });
         } else if (m.t === "view") {
           if (!followRef.current) return;
           setPageId(m.page);
@@ -223,6 +226,7 @@ export default function Room({ roomId, user }) {
         {perms.export && <><button onClick={exportPng}>{t.export}</button><button onClick={exportPdf}>{t.exportPdf}</button></>}
         {manage ? <label className="muted"><input type="checkbox" style={{ width: "auto" }} checked={shareView} onChange={(e) => setShareView(e.target.checked)} /> {t.shareView}</label>
           : <label className="muted"><input type="checkbox" style={{ width: "auto" }} checked={follow} onChange={(e) => setFollow(e.target.checked)} /> {t.followHost}</label>}
+        <Av roomId={roomId} perms={perms} t={t} event={avEvent} onNotice={flash} />
         <button onClick={toggleHand}>✋{hand ? " " + t.handDown : ""}</button>
         <button onClick={() => setSide(!side)}>👥 {peers.length}</button>
       </div>
@@ -236,7 +240,7 @@ export default function Room({ roomId, user }) {
           <div className="row"><button className={tab === "people" ? "primary" : ""} onClick={() => setTab("people")}>👥 {t.participants}</button><button className={tab === "chat" ? "primary" : ""} onClick={() => setTab("chat")}>💬 {t.chat}</button></div>
           {tab === "people" && <>
             {manage && !!pending.length && <div><b>{t.pendingList}</b>{pending.map((m) => <div className="peer" key={m.user_id}><span>{m.name}</span><span className="row"><button className="primary" onClick={() => patchMember(m.user_id, { admit: true })}>{t.admit}</button><button className="danger" onClick={() => patchMember(m.user_id, { deny: true })}>{t.deny}</button></span></div>)}</div>}
-            {manage && <div className="row" style={{ margin: "6px 0", flexWrap: "wrap" }}><button onClick={() => bulk(false)}>{t.disableAll}</button><button onClick={() => bulk(true)}>{t.enableAll}</button><button onClick={() => patchRoom({ chatOff: !roomInfo?.chatOff })}>{roomInfo?.chatOff ? t.chatOn : t.chatOff}</button></div>}
+            {manage && <div className="row" style={{ margin: "6px 0", flexWrap: "wrap" }}><button onClick={() => bulk(false)}>{t.disableAll}</button><button onClick={() => bulk(true)}>{t.enableAll}</button><button onClick={() => patchRoom({ muteAll: true })}>{t.muteAll}</button><button onClick={() => patchRoom({ micLock: !roomInfo?.micLock })}>{roomInfo?.micLock ? t.allowMics : t.blockMics}</button><button className="danger" onClick={() => { if (confirm(t.confirmEnd)) send({ t: "end" }); }}>{t.endSession}</button><button onClick={() => patchRoom({ chatOff: !roomInfo?.chatOff })}>{roomInfo?.chatOff ? t.chatOn : t.chatOff}</button></div>}
             {peers.map((p) => { const m = byId.get(p.id); const editable = manage && m && p.id !== user.id && p.role !== "owner"; return (
               <div key={p.id}>
                 <div className="peer">
@@ -244,11 +248,13 @@ export default function Room({ roomId, user }) {
                   {editable ? <span className="row">
                     <select value={m.role} onChange={(e) => patchMember(p.id, { role: e.target.value })}>{["host", "cohost", "participant", "viewer"].map((r) => <option key={r} value={r}>{t.roles[r]}</option>)}</select>
                     <button onClick={() => setOpen(open === p.id ? null : p.id)}>⚙</button>
+                    <button onClick={() => send({ t: "mute", userId: p.id })} title={t.muteNow}>🔇</button>
+                    <button onClick={() => send({ t: "mic-invite", userId: p.id })} title={t.askSpeak}>🎙</button>
                     <button className="danger" onClick={() => patchMember(p.id, { ban: true })}>{t.ban}</button>
                   </span> : <span className="muted">{t.roles[p.role]}</span>}
                 </div>
                 {editable && open === p.id && !["host", "cohost", "viewer"].includes(m.role) && <div className="permbox"><b>{t.perms}</b>{PERM_KEYS.map((k) => {
-                  const base = { tools: true, draw: true, erase: true, text: true, shapes: true, upload: true, move: true, editAll: false, pages: false, chat: true, export: true }[k];
+                  const base = { tools: true, draw: true, erase: true, text: true, shapes: true, upload: true, move: true, editAll: false, pages: false, chat: true, export: true, mic: true, camera: true, screen: false }[k];
                   const v = typeof m.perms?.[k] === "boolean" ? m.perms[k] : base;
                   return <label key={k} className="perm"><input type="checkbox" style={{ width: "auto" }} checked={v} onChange={(e) => patchMember(p.id, { perms: { [k]: e.target.checked } })} /> {t.permNames[k]}</label>; })}</div>}
               </div>); })}

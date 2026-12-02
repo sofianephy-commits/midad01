@@ -99,3 +99,43 @@ test("waiting room: pending member cannot connect until host admits", async () =
   await api(`/api/rooms/${room.id}/members/${g.user.id}`, { method: "PATCH", token: host.token, body: { admit: true } });
   const c2 = await connect(room.id, g.token); await c2.waitFor((m) => m.t === "init");
 });
+
+import { createApp as mk } from "../app.mjs";
+const jwtClaims = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url"));
+test("rtc: not configured -> honest 503; configured -> token grants follow server permissions", async () => {
+  const a0 = mk({ dbPath: ":memory:", log: { log() {} }, env: {} }); const p0 = await a0.listen(0);
+  const r0 = await fetch(`http://localhost:${p0}/api/rtc`).then((r) => r.json()); assert.equal(r0.configured, false);
+  await a0.close();
+  const a1 = mk({ dbPath: ":memory:", log: { log() {} }, env: { LIVEKIT_URL: "ws://127.0.0.1:1", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s".repeat(40), ENABLE_VIDEO: "1" } });
+  const p1 = await a1.listen(0); const b1 = `http://localhost:${p1}`;
+  const call = async (path, token, method = "GET", body) => { const r = await fetch(b1 + path, { method, headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const su = async (n) => (await fetch(b1 + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: n + "@r.io", password: "password123", name: n }) }).then((r) => r.json()));
+  const h = await su("rh"), p = await su("rp"), out = await su("ro");
+  const room = (await call("/api/rooms", h.token, "POST", { name: "rtc" })).body.room;
+  await call("/api/join/" + room.inviteToken, p.token, "POST", {});
+  const src = async (u) => { const r = await call(`/api/rooms/${room.id}/rtc-token`, u.token, "POST"); return r.status === 200 ? jwtClaims(r.body.token).video.canPublishSources : r.status; };
+  assert.deepEqual((await src(p)).sort(), ["camera", "microphone"]);           // participant default: mic+camera, no screen
+  assert.equal((await src(h)).length, 4);                                      // host: everything
+  assert.equal(await src(out), 404);                                           // outsiders get no token
+  await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: false } });
+  assert.deepEqual(await src(p), ["camera"]);
+  await call(`/api/rooms/${room.id}`, h.token, "PATCH", { micLock: true });     // block all mics
+  await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: true, camera: false } });
+  assert.deepEqual(await src(p), []);                                           // lock wins over a per-member allow
+  await call(`/api/rooms/${room.id}`, h.token, "PATCH", { micLock: false });
+  assert.deepEqual(await src(p), ["microphone"]);                               // allowed again
+  assert.equal(jwtClaims((await call(`/api/rooms/${room.id}/rtc-token`, p.token, "POST")).body.token).video.canPublishData, false);
+  await a1.close();
+});
+
+test("rtc: audio-only by default, even for hosts", async () => {
+  const a = mk({ dbPath: ":memory:", log: { log() {} }, env: { LIVEKIT_URL: "ws://127.0.0.1:1", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s".repeat(40) } });
+  const port = await a.listen(0), b = `http://localhost:${port}`;
+  const h = await fetch(b + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "ao@r.io", password: "password123", name: "ao" }) }).then((r) => r.json());
+  const hd = { "content-type": "application/json", authorization: "Bearer " + h.token };
+  const room = (await fetch(b + "/api/rooms", { method: "POST", headers: hd, body: JSON.stringify({ name: "x" }) }).then((r) => r.json())).room;
+  const tok = (await fetch(`${b}/api/rooms/${room.id}/rtc-token`, { method: "POST", headers: hd }).then((r) => r.json())).token;
+  assert.deepEqual(jwtClaims(tok).video.canPublishSources, ["microphone"]);
+  assert.equal((await fetch(b + "/api/rtc").then((r) => r.json())).video, false);
+  await a.close();
+});

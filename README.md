@@ -7,7 +7,5 @@ Stack: Node 22 (built-in SQLite) + `ws` server, React + Excalidraw (MIT) client.
 
 Env: PORT, DB_PATH, MAX_PARTICIPANTS, MAX_FILE_BYTES.
 
-## Phase status
-Phase 1 (board + rooms): done except PDF import/export and LaTeX (see ROADMAP.md).
-Phase 2 (per-member permissions, waiting room, chat): roles enforced server-side already; granular toggles pending.
-Phase 3 (audio/video): not started. Needs LiveKit OSS self-hosted on a server with a public IP + TURN.
+## Status
+See ROADMAP.md. Deployment: DEPLOY.md. Audio is optional (needs LiveKit); video/screen share are built but off (`ENABLE_VIDEO=1`).

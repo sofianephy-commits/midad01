@@ -1,16 +1,20 @@
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname, normalize } from "node:path";
 import { WebSocketServer } from "ws";
 import { config } from "./config.mjs";
 import { openDb } from "./db.mjs";
 import { rid, hashPassword, verifyPassword } from "./auth.mjs";
+import { createRtc } from "./rtc.mjs";
 import { can, canAssign, ROLES, perms as effPerms, PERM_KEYS, elementAllowed } from "./roles.mjs";
 
 const MIME = { ".mjs": "text/javascript", ".wasm": "application/wasm", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon" };
+const gzCache = new Map();
 const ALLOWED_IMG = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
-export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
+export function createApp({ dbPath, distDir = "./dist", log = console, env = process.env } = {}) {
+  const rtc = createRtc(env);
   const db = openDb(dbPath);
   const q = {
     userByEmail: db.prepare("SELECT * FROM users WHERE email = ?"),
@@ -28,7 +32,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     roomById: db.prepare("SELECT * FROM rooms WHERE id=?"),
     roomByToken: db.prepare("SELECT * FROM rooms WHERE invite_token=?"),
     roomsForUser: db.prepare("SELECT r.id,r.name,r.owner_id,r.visibility,r.locked,r.created_at,m.role FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.user_id=? AND m.banned=0 AND m.pending=0 ORDER BY r.created_at DESC"),
-    updRoom: db.prepare("UPDATE rooms SET name=?, visibility=?, passcode=?, locked=?, waiting=?, chat_off=? WHERE id=?"),
+    updRoom: db.prepare("UPDATE rooms SET name=?, visibility=?, passcode=?, locked=?, waiting=?, chat_off=?, mic_lock=? WHERE id=?"),
     setPerms: db.prepare("UPDATE members SET perms=? WHERE room_id=? AND user_id=?"),
     setPending: db.prepare("UPDATE members SET pending=? WHERE room_id=? AND user_id=?"),
     insMemberP: db.prepare("INSERT OR IGNORE INTO members (room_id,user_id,role,pending) VALUES (?,?,?,?)"),
@@ -64,7 +68,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
   const tokenOf = (req) => (req.headers.authorization || "").replace(/^Bearer /, "");
   const userOf = (token) => (token ? q.sessionUser.get(token, Date.now()) : null);
   const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); return t; };
-  const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, waiting: !!r.waiting, chatOff: !!r.chat_off, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
+  const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, waiting: !!r.waiting, chatOff: !!r.chat_off, micLock: !!r.mic_lock, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
   const validEmail = (e) => typeof e === "string" && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e);
 
   // ---------- live room state
@@ -162,10 +166,11 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     const locked = "locked" in b ? (b.locked ? 1 : 0) : r.locked;
     const waiting = "waiting" in b ? (b.waiting ? 1 : 0) : r.waiting;
     const chatOff = "chatOff" in b ? (b.chatOff ? 1 : 0) : r.chat_off;
-    q.updRoom.run(name, visibility, passcode, locked, waiting, chatOff, r.id);
+    const micLock = "micLock" in b ? (b.micLock ? 1 : 0) : r.mic_lock;
+    q.updRoom.run(name, visibility, passcode, locked, waiting, chatOff, micLock, r.id);
     if (b.rotateInvite) q.rotateInvite.run(rid(18), r.id);
     const st = live.get(r.id);
-    if (st) { broadcast(st, { t: "room", name, locked: !!locked, chatOff: !!chatOff }); for (const c of st.clients) c.perms = livePerms(c); }
+    if (st) { broadcast(st, { t: "room", name, locked: !!locked, chatOff: !!chatOff }); for (const c of st.clients) { c.perms = livePerms(c); rtc.sync(r.id, c.user.id, c.perms); send(c, { t: "role", role: c.role, perms: c.perms }); } if (b.muteAll) for (const c of st.clients) if (!c.perms.manage) { rtc.muteUser(r.id, c.user.id); send(c, { t: "muted-by-host" }); } }
     json(res, 200, { room: publicRoom(q.roomById.get(r.id), mem.role) });
   }, true);
   route("DELETE", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
@@ -176,6 +181,14 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     if (st) { broadcast(st, { t: "ended", reason: "deleted" }); for (const c of st.clients) c.close(4003, "deleted"); clearTimeout(st.timer); live.delete(r.id); }
     q.delRoom.run(r.id); json(res, 200, { ok: true });
   }, true);
+  route("POST", /^\/api\/rooms\/([\w-]+)\/rtc-token$/, async (req, res, u, m) => {
+    if (!rtc.configured) return json(res, 503, { error: "rtc_not_configured" });
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem || mem.banned || mem.pending) return json(res, 404, { error: "not_found" });
+    const p = effPerms(mem.role, JSON.parse(mem.perms)); if (r.mic_lock && !p.manage) p.mic = false;
+    json(res, 200, { url: rtc.url, token: await rtc.token(u, r.id, p) });
+  }, true);
+  route("GET", /^\/api\/rtc$/, async (req, res) => json(res, 200, { configured: rtc.configured, video: rtc.video }));
   route("GET", /^\/api\/join\/([\w-]+)$/, async (req, res, u, m) => {
     const r = q.roomByToken.get(m[1]);
     if (!r) return json(res, 404, { error: "invalid_invite" });
@@ -226,21 +239,24 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     const m = q.member.get(c.roomId, c.user.id); const room = q.roomById.get(c.roomId);
     const p = effPerms(c.role, m ? JSON.parse(m.perms) : {});
     if (room?.chat_off && !p.manage) p.chat = false;
+    if (room?.mic_lock && !p.manage) p.mic = false;
     return p;
   }
   function applyRole(roomId, userId, role) {
     const st = live.get(roomId); if (!st) return;
-    for (const c of st.clients) if (c.user.id === userId) { c.role = role; c.perms = livePerms(c); send(c, { t: "role", role, perms: c.perms }); }
+    for (const c of st.clients) if (c.user.id === userId) { c.role = role; c.perms = livePerms(c); rtc.sync(roomId, userId, c.perms); send(c, { t: "role", role, perms: c.perms }); }
     broadcast(st, { t: "presence", peers: dedupPresence(st) });
   }
   function kick(roomId, userId, reason) {
     const st = live.get(roomId); if (!st) return;
+    rtc.remove(roomId, userId);
     for (const c of st.clients) if (c.user.id === userId) { send(c, { t: "ended", reason }); c.close(4003, reason); }
   }
 
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://x");
+      if (url.pathname === "/healthz") { res.writeHead(200, { "content-type": "text/plain" }); return res.end("ok"); }
       if (url.pathname.startsWith("/api/")) {
         for (const r of routes) {
           const m = r.method === req.method && url.pathname.match(r.re);
@@ -256,8 +272,14 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
       let file = join(distDir, p);
       if (!existsSync(file) || statSync(file).isDirectory()) file = join(distDir, "index.html");
       if (!existsSync(file)) { res.writeHead(404); return res.end("run `npm run build` first"); }
-      res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
-      res.end(readFileSync(file));
+      const hdr = { "content-type": MIME[extname(file)] || "application/octet-stream" };
+      let body = readFileSync(file);
+      if (/gzip/.test(req.headers["accept-encoding"] || "") && /\.(js|mjs|css|html|svg|json)$/.test(file)) {
+        let z = gzCache.get(file); if (!z) { z = gzipSync(body); gzCache.set(file, z); }
+        body = z; hdr["content-encoding"] = "gzip";
+      }
+      if (/\/assets\//.test(file)) hdr["cache-control"] = "public, max-age=31536000, immutable";
+      res.writeHead(200, hdr); res.end(body);
     } catch (e) {
       if (!res.headersSent) json(res, 400, { error: e.message || "bad_request" });
     }
@@ -364,6 +386,24 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
           if (!row || !(ws.perms.manage || row.user_id === user.id)) return deny("chat");
           q.delChat.run(row.id); broadcast(st, { t: "chat-deleted", id: row.id }); break;
         }
+        case "mute": {
+          if (!ws.perms.manage) return deny("mute");
+          const tgt = q.member.get(roomId, String(m.userId)); if (!tgt || tgt.role === "owner") return;
+          rtc.muteUser(roomId, tgt.user_id);
+          for (const c of st.clients) if (c.user.id === tgt.user_id) send(c, { t: "muted-by-host" }); break;
+        }
+        case "mic-invite": {
+          // never turns a mic on remotely: the target gets a request and must accept it themselves
+          if (!ws.perms.manage) return deny("mute");
+          const tgt = q.member.get(roomId, String(m.userId)); if (!tgt) return;
+          const p = JSON.parse(tgt.perms); p.mic = true; q.setPerms.run(JSON.stringify(p), roomId, tgt.user_id); applyRole(roomId, tgt.user_id, tgt.role);
+          for (const c of st.clients) if (c.user.id === tgt.user_id) send(c, { t: "mic-invite" }); break;
+        }
+        case "end": {
+          if (!ws.perms.manage) return deny("end");
+          broadcast(st, { t: "ended", reason: "ended" }); rtc.end(roomId);
+          for (const c of [...st.clients]) c.close(4003, "ended"); break;
+        }
         case "hand": ws.hand = !!m.up; broadcast(st, { t: "presence", peers: dedupPresence(st) }); break;
         case "view":
           // host-initiated view sync; only managers may broadcast it, and clients opt in to follow it
@@ -388,6 +428,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
 
   return {
     server, db,
+    flushAll: () => { for (const id of live.keys()) flush(id); },
     listen: (port = config.port) => new Promise((r) => server.listen(port, () => r(server.address().port))),
     close: () => new Promise((r) => { for (const id of live.keys()) flush(id); clearInterval(hb); wss.clients.forEach((c) => c.terminate()); server.close(() => { db.close(); r(); }); }),
   };
