@@ -2,7 +2,7 @@ import puppeteer from "puppeteer-core";
 import WebSocket from "ws";
 import { RoomServiceClient } from "livekit-server-sdk";
 const base = "http://localhost:8788"; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const lk = new RoomServiceClient("http://localhost:7880", "devkey", "secret");
+const lk = new RoomServiceClient(process.env.LK_HTTP || "http://localhost:7880", process.env.LIVEKIT_API_KEY || "devkey", process.env.LIVEKIT_API_SECRET || "secret");
 const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: "new", args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
 async function user(name) {
   const ctx = await b.createBrowserContext(); const p = await ctx.newPage(); await p.setViewport({ width: 1300, height: 800 });
