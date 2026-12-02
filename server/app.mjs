@@ -5,9 +5,9 @@ import { WebSocketServer } from "ws";
 import { config } from "./config.mjs";
 import { openDb } from "./db.mjs";
 import { rid, hashPassword, verifyPassword } from "./auth.mjs";
-import { can, canAssign, ROLES } from "./roles.mjs";
+import { can, canAssign, ROLES, perms as effPerms, PERM_KEYS, elementAllowed } from "./roles.mjs";
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon" };
+const MIME = { ".mjs": "text/javascript", ".wasm": "application/wasm", ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon" };
 const ALLOWED_IMG = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
 export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
@@ -27,15 +27,22 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     insRoom: db.prepare("INSERT INTO rooms (id,name,owner_id,invite_token,visibility,passcode,created_at) VALUES (?,?,?,?,?,?,?)"),
     roomById: db.prepare("SELECT * FROM rooms WHERE id=?"),
     roomByToken: db.prepare("SELECT * FROM rooms WHERE invite_token=?"),
-    roomsForUser: db.prepare("SELECT r.id,r.name,r.owner_id,r.visibility,r.locked,r.created_at,m.role FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.user_id=? AND m.banned=0 ORDER BY r.created_at DESC"),
-    updRoom: db.prepare("UPDATE rooms SET name=?, visibility=?, passcode=?, locked=? WHERE id=?"),
+    roomsForUser: db.prepare("SELECT r.id,r.name,r.owner_id,r.visibility,r.locked,r.created_at,m.role FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.user_id=? AND m.banned=0 AND m.pending=0 ORDER BY r.created_at DESC"),
+    updRoom: db.prepare("UPDATE rooms SET name=?, visibility=?, passcode=?, locked=?, waiting=?, chat_off=? WHERE id=?"),
+    setPerms: db.prepare("UPDATE members SET perms=? WHERE room_id=? AND user_id=?"),
+    setPending: db.prepare("UPDATE members SET pending=? WHERE room_id=? AND user_id=?"),
+    insMemberP: db.prepare("INSERT OR IGNORE INTO members (room_id,user_id,role,pending) VALUES (?,?,?,?)"),
+    insChat: db.prepare("INSERT INTO chat (id,room_id,user_id,name,text,ts) VALUES (?,?,?,?,?,?)"),
+    chatRows: db.prepare("SELECT id,user_id,name,text,ts FROM chat WHERE room_id=? ORDER BY ts DESC LIMIT 100"),
+    chatById: db.prepare("SELECT * FROM chat WHERE id=? AND room_id=?"),
+    delChat: db.prepare("DELETE FROM chat WHERE id=?"),
     delRoom: db.prepare("DELETE FROM rooms WHERE id=?"),
     rotateInvite: db.prepare("UPDATE rooms SET invite_token=? WHERE id=?"),
     insMember: db.prepare("INSERT OR IGNORE INTO members (room_id,user_id,role) VALUES (?,?,?)"),
     member: db.prepare("SELECT * FROM members WHERE room_id=? AND user_id=?"),
     setRole: db.prepare("UPDATE members SET role=? WHERE room_id=? AND user_id=?"),
     ban: db.prepare("UPDATE members SET banned=1 WHERE room_id=? AND user_id=?"),
-    members: db.prepare("SELECT m.user_id,m.role,m.banned,u.name FROM members m JOIN users u ON u.id=m.user_id WHERE m.room_id=?"),
+    members: db.prepare("SELECT m.user_id,m.role,m.banned,m.pending,m.perms,u.name FROM members m JOIN users u ON u.id=m.user_id WHERE m.room_id=?"),
     insPage: db.prepare("INSERT INTO pages (id,room_id,name,position,elements) VALUES (?,?,?,?,?)"),
     pages: db.prepare("SELECT id,name,position,elements FROM pages WHERE room_id=? ORDER BY position"),
     pageById: db.prepare("SELECT * FROM pages WHERE id=? AND room_id=?"),
@@ -57,7 +64,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
   const tokenOf = (req) => (req.headers.authorization || "").replace(/^Bearer /, "");
   const userOf = (token) => (token ? q.sessionUser.get(token, Date.now()) : null);
   const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); return t; };
-  const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
+  const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, waiting: !!r.waiting, chatOff: !!r.chat_off, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
   const validEmail = (e) => typeof e === "string" && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e);
 
   // ---------- live room state
@@ -82,7 +89,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
   const pageList = (st) => [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name }));
   const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
   const broadcast = (st, msg, except) => { const s = JSON.stringify(msg); for (const c of st.clients) if (c !== except && c.readyState === 1) c.send(s); };
-  const presence = (st) => [...st.clients].map((c) => ({ id: c.user.id, name: c.user.name, role: c.role }));
+  const presence = (st) => [...st.clients].map((c) => ({ id: c.user.id, name: c.user.name, role: c.role, hand: !!c.hand }));
   const dedupPresence = (st) => { const m = new Map(); for (const p of presence(st)) m.set(p.id, p); return [...m.values()]; };
 
   const newer = (inc, cur) => !cur || inc.version > cur.version || (inc.version === cur.version && inc.versionNonce < cur.versionNonce);
@@ -141,7 +148,8 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
   route("GET", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
     const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
     if (!r || !mem || mem.banned) return json(res, 404, { error: "not_found" });
-    json(res, 200, { room: publicRoom(r, mem.role), members: can(mem.role, "manage") ? q.members.all(r.id) : undefined });
+    if (mem.pending) return json(res, 200, { pending: true });
+    json(res, 200, { room: publicRoom(r, mem.role), members: can(mem.role, "manage") ? q.members.all(r.id).map((x) => ({ ...x, perms: JSON.parse(x.perms) })) : undefined });
   }, true);
   route("PATCH", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
     const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
@@ -152,10 +160,12 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     const visibility = ["private", "public"].includes(b.visibility) ? b.visibility : r.visibility;
     const passcode = "passcode" in b ? (b.passcode ? String(b.passcode).slice(0, 40) : null) : r.passcode;
     const locked = "locked" in b ? (b.locked ? 1 : 0) : r.locked;
-    q.updRoom.run(name, visibility, passcode, locked, r.id);
+    const waiting = "waiting" in b ? (b.waiting ? 1 : 0) : r.waiting;
+    const chatOff = "chatOff" in b ? (b.chatOff ? 1 : 0) : r.chat_off;
+    q.updRoom.run(name, visibility, passcode, locked, waiting, chatOff, r.id);
     if (b.rotateInvite) q.rotateInvite.run(rid(18), r.id);
     const st = live.get(r.id);
-    if (st) broadcast(st, { t: "room", name, locked: !!locked });
+    if (st) { broadcast(st, { t: "room", name, locked: !!locked, chatOff: !!chatOff }); for (const c of st.clients) c.perms = livePerms(c); }
     json(res, 200, { room: publicRoom(q.roomById.get(r.id), mem.role) });
   }, true);
   route("DELETE", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
@@ -181,7 +191,8 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
       const { passcode } = await readBody(req);
       if (r.passcode && passcode !== r.passcode) return json(res, 403, { error: "bad_passcode" });
       if (q.members.all(r.id).length >= config.maxParticipants * 10) return json(res, 403, { error: "room_full" });
-      q.insMember.run(r.id, u.id, "participant");
+      q.insMemberP.run(r.id, u.id, "participant", r.waiting ? 1 : 0);
+      const st = live.get(r.id); if (r.waiting && st) for (const c of st.clients) if (can(c.role, "manage")) send(c, { t: "knock", name: u.name });
     }
     json(res, 200, { roomId: r.id });
   }, true);
@@ -189,7 +200,17 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     const r = q.roomById.get(m[1]); const actor = r && q.member.get(r.id, u.id);
     const target = r && q.member.get(r.id, m[2]);
     if (!r || !actor || !target) return json(res, 404, { error: "not_found" });
-    const { role, ban } = await readBody(req);
+    const { role, ban, perms: pOver, admit, deny } = await readBody(req);
+    if (admit || deny) {
+      if (!can(actor.role, "manage") || !target.pending) return json(res, 403, { error: "forbidden" });
+      if (admit) q.setPending.run(0, r.id, target.user_id); else { q.ban.run(r.id, target.user_id); }
+      return json(res, 200, { ok: true });
+    }
+    if (pOver) {
+      if (!can(actor.role, "manage") || target.user_id === u.id || !canAssign(actor.role, target.role, target.role === "owner" ? "x" : target.role)) return json(res, 403, { error: "forbidden" });
+      const cur = JSON.parse(target.perms); for (const k of PERM_KEYS) if (typeof pOver[k] === "boolean") cur[k] = pOver[k];
+      q.setPerms.run(JSON.stringify(cur), r.id, target.user_id); applyRole(r.id, target.user_id, target.role); return json(res, 200, { ok: true });
+    }
     if (ban) {
       if (!can(actor.role, "manage") || target.role === "owner" || target.user_id === u.id || !canAssign(actor.role, target.role, "viewer")) return json(res, 403, { error: "forbidden" });
       q.ban.run(r.id, target.user_id); kick(r.id, target.user_id, "banned");
@@ -201,9 +222,15 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     json(res, 200, { ok: true });
   }, true);
 
+  function livePerms(c) {
+    const m = q.member.get(c.roomId, c.user.id); const room = q.roomById.get(c.roomId);
+    const p = effPerms(c.role, m ? JSON.parse(m.perms) : {});
+    if (room?.chat_off && !p.manage) p.chat = false;
+    return p;
+  }
   function applyRole(roomId, userId, role) {
     const st = live.get(roomId); if (!st) return;
-    for (const c of st.clients) if (c.user.id === userId) { c.role = role; send(c, { t: "role", role }); }
+    for (const c of st.clients) if (c.user.id === userId) { c.role = role; c.perms = livePerms(c); send(c, { t: "role", role, perms: c.perms }); }
     broadcast(st, { t: "presence", peers: dedupPresence(st) });
   }
   function kick(roomId, userId, reason) {
@@ -245,12 +272,14 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
     const room = roomId && q.roomById.get(roomId);
     const mem = room && user && q.member.get(roomId, user.id);
     if (!user || !room || !mem || mem.banned) { send(ws, { t: "error", error: "forbidden" }); return ws.close(4001, "forbidden"); }
+    if (mem.pending) { send(ws, { t: "error", error: "pending" }); return ws.close(4004, "pending"); }
     const st = loadRoom(roomId);
     if (st.clients.size >= config.maxParticipants) { send(ws, { t: "error", error: "room_full" }); return ws.close(4002, "full"); }
-    ws.user = user; ws.role = mem.role; ws.roomId = roomId; ws.alive = true;
+    ws.user = user; ws.role = mem.role; ws.roomId = roomId; ws.alive = true; ws.perms = livePerms(ws);
     st.clients.add(ws);
     send(ws, {
-      t: "init", you: user, role: ws.role, name: room.name, locked: !!room.locked,
+      t: "init", you: user, role: ws.role, perms: ws.perms, name: room.name, locked: !!room.locked, chatOff: !!room.chat_off,
+      chat: q.chatRows.all(roomId).reverse(),
       pages: [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name, elements: [...p.els.values()] })),
       files: q.files.all(roomId), peers: dedupPresence(st),
     });
@@ -263,45 +292,51 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
       const deny = (what) => send(ws, { t: "denied", what, role: ws.role });
       switch (m.t) {
         case "scene": {
-          if (!can(ws.role, "draw")) return deny("draw");
           const pg = st.pages.get(m.page); if (!pg || !Array.isArray(m.elements)) return;
-          const accepted = [];
+          if (!ws.perms.tools && !ws.perms.draw && !ws.perms.text && !ws.perms.shapes && !ws.perms.move) return deny("draw");
+          const accepted = []; let refused = null; const resync = [];
           for (const e of m.elements.slice(0, 5000)) {
             if (!e || typeof e.id !== "string" || typeof e.version !== "number" || typeof e.versionNonce !== "number") continue;
-            if (newer(e, pg.els.get(e.id))) { pg.els.set(e.id, e); accepted.push(e); }
+            const cur = pg.els.get(e.id);
+            if (!newer(e, cur)) continue;
+            const why = elementAllowed(ws.perms, e, cur, user.id, cur?.customData?.__o);
+            if (why) { refused = why; if (cur) resync.push(cur); continue; }
+            const stamped = { ...e, customData: { ...(e.customData || {}), __o: cur ? cur.customData?.__o : user.id } };
+            pg.els.set(e.id, stamped); accepted.push(stamped);
           }
+          if (refused) { deny(refused); if (resync.length) send(ws, { t: "scene", page: m.page, elements: resync, from: null, force: true }); }
           if (accepted.length) { scheduleSave(roomId, m.page); broadcast(st, { t: "scene", page: m.page, elements: accepted, from: user.id }, ws); }
           break;
         }
         case "cursor":
           broadcast(st, { t: "cursor", id: user.id, name: user.name, page: m.page, x: +m.x, y: +m.y }, ws); break;
         case "file": {
-          if (!can(ws.role, "draw")) return deny("upload");
+          if (!ws.perms.upload) return deny("upload");
           if (typeof m.id !== "string" || typeof m.data !== "string" || !ALLOWED_IMG.includes(m.mime)) return send(ws, { t: "error", error: "bad_file_type" });
           if (m.data.length > config.maxFileBytes * 1.4) return send(ws, { t: "error", error: "file_too_large" });
           q.insFile.run(m.id, roomId, m.mime, m.data);
           broadcast(st, { t: "file", id: m.id, mime: m.mime, data: m.data }, ws); break;
         }
         case "page-add": {
-          if (!can(ws.role, "pages")) return deny("pages");
+          if (!ws.perms.pages) return deny("pages");
           const id = rid(8); const name = String(m.name || st.pages.size + 1).slice(0, 40);
           q.insPage.run(id, roomId, name, st.pages.size, "[]"); st.pages.set(id, { name, els: new Map() });
-          broadcast(st, { t: "pages", pages: pageList(st) }); break;
+          broadcast(st, { t: "pages", pages: pageList(st) }); send(ws, { t: "page-created", id, tag: m.tag }); break;
         }
         case "page-rename": {
-          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (!ws.perms.pages || !st.pages.has(m.page)) return deny("pages");
           const name = String(m.name || "").slice(0, 40); if (!name) return;
           st.pages.get(m.page).name = name; q.renPage.run(name, m.page);
           broadcast(st, { t: "pages", pages: pageList(st) }); break;
         }
         case "page-delete": {
-          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (!ws.perms.pages || !st.pages.has(m.page)) return deny("pages");
           if (st.pages.size <= 1) return send(ws, { t: "error", error: "last_page" });
           st.pages.delete(m.page); st.dirty.delete(m.page); q.delPage.run(m.page);
           broadcast(st, { t: "pages", pages: pageList(st) }); break;
         }
         case "page-duplicate": {
-          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (!ws.perms.pages || !st.pages.has(m.page)) return deny("pages");
           const src = st.pages.get(m.page); const id = rid(8); const name = (src.name + " (copy)").slice(0, 40);
           q.insPage.run(id, roomId, name, st.pages.size, JSON.stringify([...src.els.values()]));
           st.pages.set(id, { name, els: new Map(src.els) });
@@ -309,7 +344,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
           broadcast(st, { t: "scene", page: id, elements: [...src.els.values()], from: null }); break;
         }
         case "page-move": {
-          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (!ws.perms.pages || !st.pages.has(m.page)) return deny("pages");
           const ids = [...st.pages.keys()]; const i = ids.indexOf(m.page); const j = i + (m.dir < 0 ? -1 : 1);
           if (j < 0 || j >= ids.length) return;
           [ids[i], ids[j]] = [ids[j], ids[i]];
@@ -317,8 +352,25 @@ export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
           ids.forEach((id, k) => q.setPos.run(k, id));
           broadcast(st, { t: "pages", pages: pageList(st) }); break;
         }
+        case "chat": {
+          const text = typeof m.text === "string" ? m.text.trim().slice(0, 1000) : "";
+          if (!ws.perms.chat) return deny("chat"); if (!text) return;
+          const msg = { id: rid(8), user_id: user.id, name: user.name, text, ts: Date.now() };
+          q.insChat.run(msg.id, roomId, msg.user_id, msg.name, msg.text, msg.ts);
+          broadcast(st, { t: "chat", msg }); break;
+        }
+        case "chat-delete": {
+          const row = q.chatById.get(String(m.id), roomId);
+          if (!row || !(ws.perms.manage || row.user_id === user.id)) return deny("chat");
+          q.delChat.run(row.id); broadcast(st, { t: "chat-deleted", id: row.id }); break;
+        }
+        case "hand": ws.hand = !!m.up; broadcast(st, { t: "presence", peers: dedupPresence(st) }); break;
+        case "view":
+          // host-initiated view sync; only managers may broadcast it, and clients opt in to follow it
+          if (!ws.perms.manage) return deny("view");
+          broadcast(st, { t: "view", page: m.page, scrollX: +m.scrollX, scrollY: +m.scrollY, zoom: +m.zoom }, ws); break;
         case "clear": {
-          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (!ws.perms.pages || !st.pages.has(m.page)) return deny("pages");
           const pg = st.pages.get(m.page); const out = [];
           for (const e of pg.els.values()) { if (!e.isDeleted) { const d = { ...e, isDeleted: true, version: e.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31) }; pg.els.set(e.id, d); out.push(d); } }
           scheduleSave(roomId, m.page); broadcast(st, { t: "scene", page: m.page, elements: out, from: null }); break;

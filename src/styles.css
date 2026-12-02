@@ -24,3 +24,9 @@ input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%
 .dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-inline-end:6px}
 .banner{background:#fff4e5;color:#7a4b00;padding:6px 12px;text-align:center;font-size:14px}
 @media(max-width:700px){.side{position:absolute;inset-block:0;inset-inline-end:0;z-index:5;box-shadow:0 0 12px #0003}}
+.permbox{background:#f6f7fb;border-radius:8px;padding:6px 8px;margin:2px 0 6px;display:flex;flex-direction:column;gap:2px}
+.perm{display:flex;gap:6px;align-items:center;font-size:13px}
+.chat{display:flex;flex-direction:column;height:calc(100% - 40px);margin-top:8px}
+.chatlist{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.msg{background:#f6f7fb;border-radius:8px;padding:4px 8px;word-break:break-word}.msg .x{border:0;background:none;color:#b42318;padding:0 4px}
+.side{width:260px}

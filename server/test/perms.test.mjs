@@ -1,0 +1,101 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import WebSocket from "ws";
+import { createApp } from "../app.mjs";
+
+let app, base, port;
+const api = async (path, { method = "GET", token, body } = {}) => {
+  const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, body: await r.json() };
+};
+const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { email: `${n}@p.io`, password: "password123", name: n } })).body;
+function connect(roomId, token) {
+  const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}`);
+  const msgs = [];
+  ws.on("message", (d) => msgs.push(JSON.parse(d)));
+  const waitFor = async (pred, ms = 2000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const m = msgs.find(pred); if (m) return m; await sleep(20); } throw new Error("timeout"); };
+  return new Promise((res, rej) => { ws.on("open", () => res({ ws, msgs, waitFor, send: (m) => ws.send(JSON.stringify(m)) })); ws.on("error", rej); });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const el = (id, o = {}) => ({ id, type: "rectangle", version: 1, versionNonce: 5, isDeleted: false, x: 0, y: 0, width: 10, height: 10, angle: 0, ...o });
+const denies = (c) => c.msgs.filter((m) => m.t === "denied").map((m) => m.what);
+
+before(async () => { app = createApp({ dbPath: ":memory:", log: { log() {} } }); port = await app.listen(0); base = `http://localhost:${port}`; });
+after(() => app.close());
+
+async function setup(name) {
+  const host = await signup(name + "H"), a = await signup(name + "A"), b = await signup(name + "B");
+  const room = (await api("/api/rooms", { method: "POST", token: host.token, body: { name } })).body.room;
+  for (const u of [a, b]) await api("/api/join/" + room.inviteToken, { method: "POST", token: u.token, body: {} });
+  const H = await connect(room.id, host.token), A = await connect(room.id, a.token), B = await connect(room.id, b.token);
+  const page = (await A.waitFor((m) => m.t === "init")).pages[0].id;
+  await B.waitFor((m) => m.t === "init"); await H.waitFor((m) => m.t === "init");
+  const patch = (u, body) => api(`/api/rooms/${room.id}/members/${u.user.id}`, { method: "PATCH", token: host.token, body });
+  return { host, a, b, room, H, A, B, page, patch };
+}
+
+test("blocking one tool group for one member leaves the other member and other tools working", async () => {
+  const { a, H, A, B, page, patch } = await setup("tools");
+  assert.equal((await patch(a, { perms: { draw: false } })).status, 200);
+  await A.waitFor((m) => m.t === "role" && m.perms.draw === false);
+  A.send({ t: "scene", page, elements: [el("free1", { type: "freedraw" })] });
+  await A.waitFor((m) => m.t === "denied" && m.what === "draw");
+  A.send({ t: "scene", page, elements: [el("shape1")] });             // shapes still allowed
+  await H.waitFor((m) => m.t === "scene" && m.elements[0].id === "shape1");
+  B.send({ t: "scene", page, elements: [el("free2", { type: "freedraw" })] }); // other member unaffected
+  await H.waitFor((m) => m.t === "scene" && m.elements[0].id === "free2");
+  assert.ok(!H.msgs.some((m) => m.t === "scene" && m.elements.some((e) => e.id === "free1")));
+});
+
+test("master tools switch, own-elements-only, erase and move rules", async () => {
+  const { a, b, H, A, B, page, patch } = await setup("own");
+  B.send({ t: "scene", page, elements: [el("bshape")] });
+  await A.waitFor((m) => m.t === "scene" && m.elements[0].id === "bshape");
+  // A may not edit B's element (editAll defaults to false)
+  A.send({ t: "scene", page, elements: [el("bshape", { version: 2, versionNonce: 4, x: 50 })] });
+  await A.waitFor((m) => m.t === "denied" && m.what === "editAll");
+  await A.waitFor((m) => m.t === "scene" && m.force);  // server re-syncs the real state to the offender
+  // host grants editAll to A, now allowed
+  await patch(a, { perms: { editAll: true } }); await A.waitFor((m) => m.t === "role" && m.perms.editAll);
+  A.send({ t: "scene", page, elements: [el("bshape", { version: 2, versionNonce: 4, x: 50 })] });
+  await H.waitFor((m) => m.t === "scene" && m.elements[0].x === 50);
+  // removing 'erase' blocks deletion of own element but not moving
+  A.send({ t: "scene", page, elements: [el("ashape")] }); await H.waitFor((m) => m.t === "scene" && m.elements[0].id === "ashape");
+  await patch(a, { perms: { erase: false } }); await A.waitFor((m) => m.t === "role" && m.perms.erase === false);
+  A.send({ t: "scene", page, elements: [el("ashape", { version: 2, versionNonce: 4, isDeleted: true })] });
+  await A.waitFor((m) => m.t === "denied" && m.what === "erase");
+  // master switch off => nothing at all
+  await patch(b, { perms: { tools: false } }); await B.waitFor((m) => m.t === "role" && m.perms.tools === false);
+  B.send({ t: "scene", page, elements: [el("b2")] });
+  await B.waitFor((m) => m.t === "denied");
+  assert.ok(!H.msgs.some((m) => m.t === "scene" && m.elements.some((e) => e.id === "b2")));
+  // a participant cannot change permissions of others
+  assert.equal((await api(`/api/rooms/${(await api("/api/rooms", { token: a.token })).body.rooms[0].id}/members/${b.user.id}`, { method: "PATCH", token: a.token, body: { perms: { tools: true } } })).status, 403);
+});
+
+test("chat: send, deleted by host, disabled for non-managers, page and hand", async () => {
+  const { room, host, H, A, B, page, patch } = await setup("chat");
+  A.send({ t: "chat", text: "hello" });
+  const msg = (await B.waitFor((m) => m.t === "chat")).msg; assert.equal(msg.text, "hello");
+  B.send({ t: "chat-delete", id: msg.id }); await B.waitFor((m) => m.t === "denied");
+  H.send({ t: "chat-delete", id: msg.id }); await A.waitFor((m) => m.t === "chat-deleted");
+  await api("/api/rooms/" + room.id, { method: "PATCH", token: host.token, body: { chatOff: true } });
+  await sleep(100);
+  A.send({ t: "chat", text: "nope" }); await A.waitFor((m) => m.t === "denied" && m.what === "chat");
+  A.send({ t: "hand", up: true }); await H.waitFor((m) => m.t === "presence" && m.peers.some((p) => p.hand));
+  A.send({ t: "view", page, zoom: 2 }); await A.waitFor((m) => m.t === "denied" && m.what === "view");
+  H.send({ t: "view", page, zoom: 2, scrollX: 0, scrollY: 0 }); await B.waitFor((m) => m.t === "view" && m.zoom === 2);
+});
+
+test("waiting room: pending member cannot connect until host admits", async () => {
+  const host = await signup("wrH"), g = await signup("wrG");
+  const room = (await api("/api/rooms", { method: "POST", token: host.token, body: { name: "wr" } })).body.room;
+  await api("/api/rooms/" + room.id, { method: "PATCH", token: host.token, body: { waiting: true } });
+  assert.equal((await api("/api/join/" + room.inviteToken, { method: "POST", token: g.token, body: {} })).status, 200);
+  assert.equal((await api("/api/rooms/" + room.id, { token: g.token })).body.pending, true);
+  const c = await connect(room.id, g.token); await c.waitFor((m) => m.t === "error" && m.error === "pending");
+  assert.equal((await api("/api/rooms", { token: g.token })).body.rooms.length, 0);
+  assert.equal((await api(`/api/rooms/${room.id}/members/${g.user.id}`, { method: "PATCH", token: g.token, body: { admit: true } })).status, 403);
+  await api(`/api/rooms/${room.id}/members/${g.user.id}`, { method: "PATCH", token: host.token, body: { admit: true } });
+  const c2 = await connect(room.id, g.token); await c2.waitFor((m) => m.t === "init");
+});
