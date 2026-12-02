@@ -1,0 +1,342 @@
+import http from "node:http";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { join, extname, normalize } from "node:path";
+import { WebSocketServer } from "ws";
+import { config } from "./config.mjs";
+import { openDb } from "./db.mjs";
+import { rid, hashPassword, verifyPassword } from "./auth.mjs";
+import { can, canAssign, ROLES } from "./roles.mjs";
+
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon" };
+const ALLOWED_IMG = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
+
+export function createApp({ dbPath, distDir = "./dist", log = console } = {}) {
+  const db = openDb(dbPath);
+  const q = {
+    userByEmail: db.prepare("SELECT * FROM users WHERE email = ?"),
+    userById: db.prepare("SELECT id,email,name FROM users WHERE id = ?"),
+    insUser: db.prepare("INSERT INTO users (id,email,name,salt,hash,created_at) VALUES (?,?,?,?,?,?)"),
+    insSession: db.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)"),
+    sessionUser: db.prepare("SELECT u.id,u.email,u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?"),
+    delSession: db.prepare("DELETE FROM sessions WHERE token=?"),
+    insReset: db.prepare("INSERT INTO resets (token,user_id,expires_at) VALUES (?,?,?)"),
+    getReset: db.prepare("SELECT * FROM resets WHERE token=? AND expires_at>?"),
+    delReset: db.prepare("DELETE FROM resets WHERE token=?"),
+    setPw: db.prepare("UPDATE users SET salt=?, hash=? WHERE id=?"),
+    delUserSessions: db.prepare("DELETE FROM sessions WHERE user_id=?"),
+    insRoom: db.prepare("INSERT INTO rooms (id,name,owner_id,invite_token,visibility,passcode,created_at) VALUES (?,?,?,?,?,?,?)"),
+    roomById: db.prepare("SELECT * FROM rooms WHERE id=?"),
+    roomByToken: db.prepare("SELECT * FROM rooms WHERE invite_token=?"),
+    roomsForUser: db.prepare("SELECT r.id,r.name,r.owner_id,r.visibility,r.locked,r.created_at,m.role FROM rooms r JOIN members m ON m.room_id=r.id WHERE m.user_id=? AND m.banned=0 ORDER BY r.created_at DESC"),
+    updRoom: db.prepare("UPDATE rooms SET name=?, visibility=?, passcode=?, locked=? WHERE id=?"),
+    delRoom: db.prepare("DELETE FROM rooms WHERE id=?"),
+    rotateInvite: db.prepare("UPDATE rooms SET invite_token=? WHERE id=?"),
+    insMember: db.prepare("INSERT OR IGNORE INTO members (room_id,user_id,role) VALUES (?,?,?)"),
+    member: db.prepare("SELECT * FROM members WHERE room_id=? AND user_id=?"),
+    setRole: db.prepare("UPDATE members SET role=? WHERE room_id=? AND user_id=?"),
+    ban: db.prepare("UPDATE members SET banned=1 WHERE room_id=? AND user_id=?"),
+    members: db.prepare("SELECT m.user_id,m.role,m.banned,u.name FROM members m JOIN users u ON u.id=m.user_id WHERE m.room_id=?"),
+    insPage: db.prepare("INSERT INTO pages (id,room_id,name,position,elements) VALUES (?,?,?,?,?)"),
+    pages: db.prepare("SELECT id,name,position,elements FROM pages WHERE room_id=? ORDER BY position"),
+    pageById: db.prepare("SELECT * FROM pages WHERE id=? AND room_id=?"),
+    savePage: db.prepare("UPDATE pages SET elements=? WHERE id=?"),
+    renPage: db.prepare("UPDATE pages SET name=? WHERE id=?"),
+    delPage: db.prepare("DELETE FROM pages WHERE id=?"),
+    setPos: db.prepare("UPDATE pages SET position=? WHERE id=?"),
+    insFile: db.prepare("INSERT OR REPLACE INTO files (id,room_id,mime,data) VALUES (?,?,?,?)"),
+    files: db.prepare("SELECT id,mime,data FROM files WHERE room_id=?"),
+  };
+
+  // ---------- helpers
+  const json = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  const readBody = (req) => new Promise((resolve, reject) => {
+    let n = 0; const chunks = [];
+    req.on("data", (c) => { n += c.length; if (n > 1e6) { reject(new Error("too large")); req.destroy(); } else chunks.push(c); });
+    req.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}); } catch { reject(new Error("bad json")); } });
+  });
+  const tokenOf = (req) => (req.headers.authorization || "").replace(/^Bearer /, "");
+  const userOf = (token) => (token ? q.sessionUser.get(token, Date.now()) : null);
+  const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); return t; };
+  const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
+  const validEmail = (e) => typeof e === "string" && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e);
+
+  // ---------- live room state
+  const live = new Map(); // roomId -> { pages: Map<id,{name,els:Map}>, clients:Set, dirty:Set, timer }
+  function loadRoom(roomId) {
+    let st = live.get(roomId);
+    if (st) return st;
+    st = { pages: new Map(), clients: new Set(), dirty: new Set(), timer: null };
+    for (const p of q.pages.all(roomId)) {
+      st.pages.set(p.id, { name: p.name, els: new Map(JSON.parse(p.elements).map((e) => [e.id, e])) });
+    }
+    if (!st.pages.size) { const id = rid(8); q.insPage.run(id, roomId, "1", 0, "[]"); st.pages.set(id, { name: "1", els: new Map() }); }
+    live.set(roomId, st);
+    return st;
+  }
+  function flush(roomId) {
+    const st = live.get(roomId); if (!st) return;
+    for (const pid of st.dirty) { const p = st.pages.get(pid); if (p) q.savePage.run(JSON.stringify([...p.els.values()]), pid); }
+    st.dirty.clear(); st.timer = null;
+  }
+  const scheduleSave = (roomId, pid) => { const st = live.get(roomId); st.dirty.add(pid); if (!st.timer) st.timer = setTimeout(() => flush(roomId), 800); };
+  const pageList = (st) => [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name }));
+  const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+  const broadcast = (st, msg, except) => { const s = JSON.stringify(msg); for (const c of st.clients) if (c !== except && c.readyState === 1) c.send(s); };
+  const presence = (st) => [...st.clients].map((c) => ({ id: c.user.id, name: c.user.name, role: c.role }));
+  const dedupPresence = (st) => { const m = new Map(); for (const p of presence(st)) m.set(p.id, p); return [...m.values()]; };
+
+  const newer = (inc, cur) => !cur || inc.version > cur.version || (inc.version === cur.version && inc.versionNonce < cur.versionNonce);
+
+  // ---------- HTTP
+  const routes = [];
+  const route = (method, re, fn, auth = false) => routes.push({ method, re, fn, auth });
+
+  route("POST", /^\/api\/auth\/signup$/, async (req, res) => {
+    const { email, password, name } = await readBody(req);
+    if (!validEmail(email)) return json(res, 400, { error: "invalid_email" });
+    if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
+    if (typeof name !== "string" || !name.trim() || name.length > 60) return json(res, 400, { error: "invalid_name" });
+    const em = email.toLowerCase();
+    if (q.userByEmail.get(em)) return json(res, 409, { error: "email_taken" });
+    const id = rid(8); const { salt, hash } = hashPassword(password);
+    q.insUser.run(id, em, name.trim(), salt, hash, Date.now());
+    json(res, 201, { token: newSession(id), user: { id, email: em, name: name.trim() } });
+  });
+  route("POST", /^\/api\/auth\/login$/, async (req, res) => {
+    const { email, password } = await readBody(req);
+    const u = typeof email === "string" && typeof password === "string" ? q.userByEmail.get(email.toLowerCase()) : null;
+    if (!u || !verifyPassword(password, u.salt, u.hash)) return json(res, 401, { error: "bad_credentials" });
+    json(res, 200, { token: newSession(u.id), user: { id: u.id, email: u.email, name: u.name } });
+  });
+  route("POST", /^\/api\/auth\/logout$/, async (req, res) => { q.delSession.run(tokenOf(req)); json(res, 200, { ok: true }); });
+  route("GET", /^\/api\/me$/, async (req, res, u) => json(res, 200, { user: u }), true);
+  // No mail server is bundled (everything is free/self-hosted). The reset link is written to the server log;
+  // wiring SMTP is an optional later step.
+  route("POST", /^\/api\/auth\/reset-request$/, async (req, res) => {
+    const { email } = await readBody(req);
+    const u = typeof email === "string" ? q.userByEmail.get(email.toLowerCase()) : null;
+    if (u) { const t = rid(24); q.insReset.run(t, u.id, Date.now() + 3600e3); log.log(`[midad] password reset for ${u.email}: /reset?token=${t}`); }
+    json(res, 200, { ok: true });
+  });
+  route("POST", /^\/api\/auth\/reset-confirm$/, async (req, res) => {
+    const { token, password } = await readBody(req);
+    if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
+    const r = typeof token === "string" ? q.getReset.get(token, Date.now()) : null;
+    if (!r) return json(res, 400, { error: "bad_token" });
+    const { salt, hash } = hashPassword(password);
+    q.setPw.run(salt, hash, r.user_id); q.delReset.run(token); q.delUserSessions.run(r.user_id);
+    json(res, 200, { ok: true });
+  });
+  route("GET", /^\/api\/rooms$/, async (req, res, u) => json(res, 200, { rooms: q.roomsForUser.all(u.id).map((r) => ({ ...r, locked: !!r.locked })) }), true);
+  route("POST", /^\/api\/rooms$/, async (req, res, u) => {
+    const { name, visibility = "private", passcode = null } = await readBody(req);
+    if (typeof name !== "string" || !name.trim() || name.length > 80) return json(res, 400, { error: "invalid_name" });
+    if (!["private", "public"].includes(visibility)) return json(res, 400, { error: "invalid_visibility" });
+    const id = rid(8);
+    q.insRoom.run(id, name.trim(), u.id, rid(18), visibility, passcode ? String(passcode).slice(0, 40) : null, Date.now());
+    q.insMember.run(id, u.id, "owner");
+    loadRoom(id);
+    json(res, 201, { room: publicRoom(q.roomById.get(id), "owner") });
+  }, true);
+  route("GET", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem || mem.banned) return json(res, 404, { error: "not_found" });
+    json(res, 200, { room: publicRoom(r, mem.role), members: can(mem.role, "manage") ? q.members.all(r.id) : undefined });
+  }, true);
+  route("PATCH", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem || mem.banned) return json(res, 404, { error: "not_found" });
+    if (!can(mem.role, "manage")) return json(res, 403, { error: "forbidden" });
+    const b = await readBody(req);
+    const name = typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 80) : r.name;
+    const visibility = ["private", "public"].includes(b.visibility) ? b.visibility : r.visibility;
+    const passcode = "passcode" in b ? (b.passcode ? String(b.passcode).slice(0, 40) : null) : r.passcode;
+    const locked = "locked" in b ? (b.locked ? 1 : 0) : r.locked;
+    q.updRoom.run(name, visibility, passcode, locked, r.id);
+    if (b.rotateInvite) q.rotateInvite.run(rid(18), r.id);
+    const st = live.get(r.id);
+    if (st) broadcast(st, { t: "room", name, locked: !!locked });
+    json(res, 200, { room: publicRoom(q.roomById.get(r.id), mem.role) });
+  }, true);
+  route("DELETE", /^\/api\/rooms\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem) return json(res, 404, { error: "not_found" });
+    if (!can(mem.role, "deleteRoom")) return json(res, 403, { error: "forbidden" });
+    const st = live.get(r.id);
+    if (st) { broadcast(st, { t: "ended", reason: "deleted" }); for (const c of st.clients) c.close(4003, "deleted"); clearTimeout(st.timer); live.delete(r.id); }
+    q.delRoom.run(r.id); json(res, 200, { ok: true });
+  }, true);
+  route("GET", /^\/api\/join\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomByToken.get(m[1]);
+    if (!r) return json(res, 404, { error: "invalid_invite" });
+    json(res, 200, { name: r.name, needsPasscode: !!r.passcode, locked: !!r.locked });
+  }, true);
+  route("POST", /^\/api\/join\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomByToken.get(m[1]);
+    if (!r) return json(res, 404, { error: "invalid_invite" });
+    const mem = q.member.get(r.id, u.id);
+    if (mem?.banned) return json(res, 403, { error: "banned" });
+    if (!mem) {
+      if (r.locked) return json(res, 403, { error: "room_locked" });
+      const { passcode } = await readBody(req);
+      if (r.passcode && passcode !== r.passcode) return json(res, 403, { error: "bad_passcode" });
+      if (q.members.all(r.id).length >= config.maxParticipants * 10) return json(res, 403, { error: "room_full" });
+      q.insMember.run(r.id, u.id, "participant");
+    }
+    json(res, 200, { roomId: r.id });
+  }, true);
+  route("PATCH", /^\/api\/rooms\/([\w-]+)\/members\/([\w-]+)$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const actor = r && q.member.get(r.id, u.id);
+    const target = r && q.member.get(r.id, m[2]);
+    if (!r || !actor || !target) return json(res, 404, { error: "not_found" });
+    const { role, ban } = await readBody(req);
+    if (ban) {
+      if (!can(actor.role, "manage") || target.role === "owner" || target.user_id === u.id || !canAssign(actor.role, target.role, "viewer")) return json(res, 403, { error: "forbidden" });
+      q.ban.run(r.id, target.user_id); kick(r.id, target.user_id, "banned");
+      return json(res, 200, { ok: true });
+    }
+    if (!ROLES.includes(role) || target.user_id === u.id || !canAssign(actor.role, target.role, role)) return json(res, 403, { error: "forbidden" });
+    q.setRole.run(role, r.id, target.user_id);
+    applyRole(r.id, target.user_id, role);
+    json(res, 200, { ok: true });
+  }, true);
+
+  function applyRole(roomId, userId, role) {
+    const st = live.get(roomId); if (!st) return;
+    for (const c of st.clients) if (c.user.id === userId) { c.role = role; send(c, { t: "role", role }); }
+    broadcast(st, { t: "presence", peers: dedupPresence(st) });
+  }
+  function kick(roomId, userId, reason) {
+    const st = live.get(roomId); if (!st) return;
+    for (const c of st.clients) if (c.user.id === userId) { send(c, { t: "ended", reason }); c.close(4003, reason); }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://x");
+      if (url.pathname.startsWith("/api/")) {
+        for (const r of routes) {
+          const m = r.method === req.method && url.pathname.match(r.re);
+          if (!m) continue;
+          let user = null;
+          if (r.auth) { user = userOf(tokenOf(req)); if (!user) return json(res, 401, { error: "unauthorized" }); }
+          return await r.fn(req, res, user, m);
+        }
+        return json(res, 404, { error: "not_found" });
+      }
+      // static SPA
+      let p = normalize(url.pathname).replace(/^(\.\.[/\\])+/, "");
+      let file = join(distDir, p);
+      if (!existsSync(file) || statSync(file).isDirectory()) file = join(distDir, "index.html");
+      if (!existsSync(file)) { res.writeHead(404); return res.end("run `npm run build` first"); }
+      res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
+      res.end(readFileSync(file));
+    } catch (e) {
+      if (!res.headersSent) json(res, 400, { error: e.message || "bad_request" });
+    }
+  });
+
+  // ---------- WebSocket collaboration channel (all permission checks happen here)
+  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: config.maxWsPayload });
+  wss.on("connection", (ws, req) => {
+    const url = new URL(req.url, "http://x");
+    const user = userOf(url.searchParams.get("token"));
+    const roomId = url.searchParams.get("room");
+    const room = roomId && q.roomById.get(roomId);
+    const mem = room && user && q.member.get(roomId, user.id);
+    if (!user || !room || !mem || mem.banned) { send(ws, { t: "error", error: "forbidden" }); return ws.close(4001, "forbidden"); }
+    const st = loadRoom(roomId);
+    if (st.clients.size >= config.maxParticipants) { send(ws, { t: "error", error: "room_full" }); return ws.close(4002, "full"); }
+    ws.user = user; ws.role = mem.role; ws.roomId = roomId; ws.alive = true;
+    st.clients.add(ws);
+    send(ws, {
+      t: "init", you: user, role: ws.role, name: room.name, locked: !!room.locked,
+      pages: [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name, elements: [...p.els.values()] })),
+      files: q.files.all(roomId), peers: dedupPresence(st),
+    });
+    broadcast(st, { t: "presence", peers: dedupPresence(st) }, ws);
+
+    ws.on("pong", () => { ws.alive = true; });
+    ws.on("message", (raw) => {
+      let m; try { m = JSON.parse(raw); } catch { return; }
+      // role is re-read from the live socket each time, so a revoked permission applies to the very next message
+      const deny = (what) => send(ws, { t: "denied", what, role: ws.role });
+      switch (m.t) {
+        case "scene": {
+          if (!can(ws.role, "draw")) return deny("draw");
+          const pg = st.pages.get(m.page); if (!pg || !Array.isArray(m.elements)) return;
+          const accepted = [];
+          for (const e of m.elements.slice(0, 5000)) {
+            if (!e || typeof e.id !== "string" || typeof e.version !== "number" || typeof e.versionNonce !== "number") continue;
+            if (newer(e, pg.els.get(e.id))) { pg.els.set(e.id, e); accepted.push(e); }
+          }
+          if (accepted.length) { scheduleSave(roomId, m.page); broadcast(st, { t: "scene", page: m.page, elements: accepted, from: user.id }, ws); }
+          break;
+        }
+        case "cursor":
+          broadcast(st, { t: "cursor", id: user.id, name: user.name, page: m.page, x: +m.x, y: +m.y }, ws); break;
+        case "file": {
+          if (!can(ws.role, "draw")) return deny("upload");
+          if (typeof m.id !== "string" || typeof m.data !== "string" || !ALLOWED_IMG.includes(m.mime)) return send(ws, { t: "error", error: "bad_file_type" });
+          if (m.data.length > config.maxFileBytes * 1.4) return send(ws, { t: "error", error: "file_too_large" });
+          q.insFile.run(m.id, roomId, m.mime, m.data);
+          broadcast(st, { t: "file", id: m.id, mime: m.mime, data: m.data }, ws); break;
+        }
+        case "page-add": {
+          if (!can(ws.role, "pages")) return deny("pages");
+          const id = rid(8); const name = String(m.name || st.pages.size + 1).slice(0, 40);
+          q.insPage.run(id, roomId, name, st.pages.size, "[]"); st.pages.set(id, { name, els: new Map() });
+          broadcast(st, { t: "pages", pages: pageList(st) }); break;
+        }
+        case "page-rename": {
+          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          const name = String(m.name || "").slice(0, 40); if (!name) return;
+          st.pages.get(m.page).name = name; q.renPage.run(name, m.page);
+          broadcast(st, { t: "pages", pages: pageList(st) }); break;
+        }
+        case "page-delete": {
+          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          if (st.pages.size <= 1) return send(ws, { t: "error", error: "last_page" });
+          st.pages.delete(m.page); st.dirty.delete(m.page); q.delPage.run(m.page);
+          broadcast(st, { t: "pages", pages: pageList(st) }); break;
+        }
+        case "page-duplicate": {
+          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          const src = st.pages.get(m.page); const id = rid(8); const name = (src.name + " (copy)").slice(0, 40);
+          q.insPage.run(id, roomId, name, st.pages.size, JSON.stringify([...src.els.values()]));
+          st.pages.set(id, { name, els: new Map(src.els) });
+          broadcast(st, { t: "pages", pages: pageList(st) });
+          broadcast(st, { t: "scene", page: id, elements: [...src.els.values()], from: null }); break;
+        }
+        case "page-move": {
+          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          const ids = [...st.pages.keys()]; const i = ids.indexOf(m.page); const j = i + (m.dir < 0 ? -1 : 1);
+          if (j < 0 || j >= ids.length) return;
+          [ids[i], ids[j]] = [ids[j], ids[i]];
+          const old = st.pages; st.pages = new Map(ids.map((id) => [id, old.get(id)]));
+          ids.forEach((id, k) => q.setPos.run(k, id));
+          broadcast(st, { t: "pages", pages: pageList(st) }); break;
+        }
+        case "clear": {
+          if (!can(ws.role, "pages") || !st.pages.has(m.page)) return deny("pages");
+          const pg = st.pages.get(m.page); const out = [];
+          for (const e of pg.els.values()) { if (!e.isDeleted) { const d = { ...e, isDeleted: true, version: e.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31) }; pg.els.set(e.id, d); out.push(d); } }
+          scheduleSave(roomId, m.page); broadcast(st, { t: "scene", page: m.page, elements: out, from: null }); break;
+        }
+      }
+    });
+    ws.on("close", () => {
+      st.clients.delete(ws);
+      broadcast(st, { t: "presence", peers: dedupPresence(st) });
+      if (!st.clients.size) { flush(roomId); live.delete(roomId); }
+    });
+  });
+  const hb = setInterval(() => { for (const c of wss.clients) { if (!c.alive) { c.terminate(); continue; } c.alive = false; c.ping(); } }, 30000);
+  hb.unref();
+
+  return {
+    server, db,
+    listen: (port = config.port) => new Promise((r) => server.listen(port, () => r(server.address().port))),
+    close: () => new Promise((r) => { for (const id of live.keys()) flush(id); clearInterval(hb); wss.clients.forEach((c) => c.terminate()); server.close(() => { db.close(); r(); }); }),
+  };
+}

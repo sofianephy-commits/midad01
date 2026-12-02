@@ -1,0 +1,8 @@
+- [x] Accounts, login/logout, password reset (link printed in server log, no SMTP)
+- [x] Rooms dashboard: create, open, delete, invite link, passcode, lock
+- [x] Excalidraw board, AR/EN + RTL, realtime sync, autosave, reconnect merge, cursors, pages, PNG export, image upload
+- [x] Roles owner/host/cohost/participant/viewer enforced on server (tests)
+- [ ] PDF import (pdfjs) + PDF export (jsPDF), LaTeX (MathJax), video embeds, laser pointer
+- [ ] Granular per-tool permissions, waiting room, chat, raise hand, follow-host view
+- [ ] Voice/video via LiveKit OSS, screen share
+- [ ] Acceptance tests with host + 2 participants
