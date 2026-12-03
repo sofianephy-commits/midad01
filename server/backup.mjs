@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 export async function pgStore(url) {
   const { default: pg } = await import("pg");
-  const clean = url.replace(/([?&])(sslmode|channel_binding)=[^&]*/g, "$1").replace(/[?&]$/, "").replace("?&", "?");
+  const clean = url.replace(/([?&])(sslmode|channel_binding)=[^&]*/g, "$1").replace("?&", "?").replace(/[?&]$/, "");
   const pool = new pg.Pool({ connectionString: clean, max: 2, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
   await pool.query("CREATE TABLE IF NOT EXISTS midad_snapshot (id INT PRIMARY KEY, data BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())");
   return {
