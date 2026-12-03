@@ -1,0 +1,25 @@
+import puppeteer from "puppeteer-core";
+const B="http://localhost:8788";const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const j=async(m,p,b,t)=>{const r=await fetch(B+"/api"+p,{method:m,headers:{"content-type":"application/json",...(t?{authorization:"Bearer "+t}:{})},body:b?JSON.stringify(b):undefined});return r.json()};
+const ad=await j("POST","/auth/login",{login:"admin",password:"adminpass1"});
+const mk=async n=>{const s=await j("POST","/auth/signup",{name:n,password:"password123"});await j("PATCH","/admin/users/"+s.user.id,{approved:true},ad.token);return {id:s.user.id,t:(await j("POST","/auth/login",{login:n,password:"password123"})).token}};
+const T=await mk("أستاذ أحمد"),K=await mk("تلميذ سامي");
+const room=await j("POST","/rooms",{name:"الرياضيات"},T.t);const rid=room.room?.id||room.id;
+const inv=await j("GET","/rooms/"+rid,null,T.t);await j("POST","/join/"+inv.room.inviteToken,{},K.t);
+const b=await puppeteer.launch({executablePath:"/usr/bin/google-chrome",args:["--no-sandbox"],headless:"new"});
+const p=await b.newPage();await p.setViewport({width:400,height:800,isMobile:true,hasTouch:true});
+await p.evaluateOnNewDocument(()=>localStorage.setItem("lang","ar"));
+await p.goto(B+"/");await p.waitForSelector("form.card");
+await p.type("form.card input","admin");await p.type("form.card input[type=password]","adminpass1");await p.click("form.card button.primary");
+await p.waitForSelector(".wrap");await sleep(500);
+await p.evaluate(()=>[...document.querySelectorAll("button")].find(x=>x.textContent.includes("لوحة التحكم")).click());await p.waitForSelector(".admin");
+console.log("tabs",await p.evaluate(()=>[...document.querySelectorAll(".tabs button")].map(x=>x.textContent)));
+await p.evaluate(()=>[...document.querySelectorAll(".tabs button")].find(x=>x.textContent.includes("الأعضاء")).click());await sleep(400);
+await p.evaluate(()=>{for(const c of document.querySelectorAll(".ucard"))if(c.querySelector("b").textContent.startsWith("تلميذ"))[...c.querySelectorAll("button")].find(x=>x.textContent.includes("صلاحيات")).click()});await sleep(500);
+// toggle drawing
+await p.evaluate(()=>{const l=[...document.querySelectorAll(".sw")].find(x=>x.textContent.includes("الرسم"));l.querySelector("input").click()});await sleep(900);
+console.log("draw now",await p.evaluate(()=>[...document.querySelectorAll(".sw")].find(x=>x.textContent.includes("الرسم")).querySelector("input").checked));
+await p.evaluate(()=>{for(const c of document.querySelectorAll(".ucard"))if(c.querySelector("b").textContent.startsWith("تلميذ"))c.scrollIntoView()});
+await p.screenshot({path:"/downloads/perms-ar.png"});
+const m=await j("GET","/admin/users",null,ad.token);console.log("api draw",m.users.find(u=>u.id===K.id).rooms[0].perms.draw);
+await b.close();

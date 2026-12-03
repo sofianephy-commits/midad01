@@ -184,6 +184,21 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     }
     json(res, 200, { ok: true });
   }), true);
+  route("PATCH", /^\/api\/admin\/rooms\/([\w-]+)\/members\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
+    const target = q.member.get(m[1], m[2]); if (!target) return json(res, 404, { error: "not_found" });
+    if (target.role === "owner") return json(res, 400, { error: "cannot_change_owner" });
+    const { role, perms: pOver } = await readBody(req);
+    if (role !== undefined) {
+      if (!ROLES.includes(role) || role === "owner") return json(res, 400, { error: "invalid_role" });
+      q.setRole.run(role, m[1], m[2]); target.role = role;
+    }
+    if (pOver && typeof pOver === "object") {
+      const cur = JSON.parse(target.perms || "{}"); for (const k of PERM_KEYS) if (typeof pOver[k] === "boolean") cur[k] = pOver[k];
+      q.setPerms.run(JSON.stringify(cur), m[1], m[2]);
+    }
+    applyRole(m[1], m[2], target.role);
+    json(res, 200, { ok: true });
+  }), true);
   route("DELETE", /^\/api\/admin\/users\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
     const tgt = q.userRow.get(m[1]); if (!tgt) return json(res, 404, { error: "not_found" });
     if (tgt.is_admin) return json(res, 400, { error: "cannot_change_admin" });

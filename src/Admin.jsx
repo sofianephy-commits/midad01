@@ -7,10 +7,6 @@ import { useUI } from "./ui.jsx";
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
 const fmt = (ts, lang) => new Date(ts).toLocaleString(lang === "ar" ? "ar-EG-u-nu-latn" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
 
-function PermChips({ perms, keys, t }) {
-  return <div className="chips">{keys.map((k) => <span key={k} className={"chip " + (perms[k] ? "on" : "off")}>{perms[k] ? "✓" : "✕"} {t.permNames[k]}</span>)}</div>;
-}
-
 export default function Admin({ user }) {
   const { t, lang, toggle } = useT(); const ui = useUI();
   const [data, setData] = useState(null); const [tab, setTab] = useState("pending"); const [open, setOpen] = useState({});
@@ -38,7 +34,6 @@ export default function Admin({ user }) {
       <div className="tabs" role="tablist">
         <button className={tab === "pending" ? "on" : ""} onClick={() => setTab("pending")}>{t.tabPending}{pending.length ? <span className="badge">{pending.length}</span> : null}</button>
         <button className={tab === "members" ? "on" : ""} onClick={() => setTab("members")}>{t.tabMembers} ({members.length})</button>
-        <button className={tab === "matrix" ? "on" : ""} onClick={() => setTab("matrix")}>{t.tabMatrix}</button>
       </div>
       {!data && <div className="muted">…</div>}
       {data && tab === "pending" && (pending.length ? pending.map((u) => (
@@ -60,24 +55,19 @@ export default function Admin({ user }) {
           {open[u.id] && (
             <div className="permsec">
               {u.isAdmin && <div className="muted">{t.adminNote}</div>}
-              {!u.rooms.length && <><div className="muted">{t.noRoomsYet}</div><PermChips perms={data.matrix.participant} keys={keys.filter((k) => k !== "deleteRoom" && k !== "manage")} t={t} /></>}
+              {!u.rooms.length && <div className="muted">{t.noRoomsYet}</div>}
               {u.rooms.map((r) => (
                 <div className="roomperm" key={r.roomId}>
                   <div className="rph"><b>{r.roomName}</b><span className={"tag role-" + r.role}>{t.roles[r.role]}</span>{r.banned && <span className="tag warn">{t.banned}</span>}{r.pending && <span className="tag warn">{t.waiting}</span>}{r.overridden && <span className="tag">{t.custom}</span>}</div>
-                  <PermChips perms={r.perms} keys={keys} t={t} />
+                  <div className="rrole"><label>{t.roleLbl}</label><select value={r.role} disabled={r.role === "owner"} onChange={(e) => act(() => api(`/admin/rooms/${r.roomId}/members/${u.id}`, { method: "PATCH", body: { role: e.target.value } }), t.permSaved)}>{(r.role === "owner" ? ["owner"] : ["host", "cohost", "participant", "viewer"]).map((x) => <option key={x} value={x}>{t.roles[x]}</option>)}</select></div>
+                  {r.role !== "participant" && <div className="muted" style={{ margin: "6px 0" }}>{r.role === "viewer" ? t.fixedViewer : t.fixedManager}</div>}
+                  <div className="switches">{keys.filter((k) => k !== "manage" && k !== "deleteRoom").map((k) => <label key={k} className={"sw" + (r.role !== "participant" ? " lock" : "")}><span>{t.permNames[k]}</span><input type="checkbox" checked={!!r.perms[k]} disabled={r.role !== "participant"} onChange={(e) => act(() => api(`/admin/rooms/${r.roomId}/members/${u.id}`, { method: "PATCH", body: { perms: { [k]: e.target.checked } } }), t.permSaved)} /><i /></label>)}</div>
                 </div>
               ))}
             </div>
           )}
         </div>
       ))}
-      {data && tab === "matrix" && (
-        <div className="matrixwrap">
-          <div className="muted" style={{ marginBottom: 8 }}>{t.matrixNote}</div>
-          <table className="matrix"><thead><tr><th>{t.capability}</th>{data.roles.map((r) => <th key={r}>{t.roles[r]}</th>)}</tr></thead>
-            <tbody>{keys.map((k) => <tr key={k}><td>{t.permNames[k]}</td>{data.roles.map((r) => <td key={r} className={data.matrix[r][k] ? "yes" : "no"}>{data.matrix[r][k] ? "✓" : "—"}</td>)}</tr>)}</tbody></table>
-        </div>
-      )}
     </div>
   );
 }

@@ -51,3 +51,21 @@ test("admin approval gate and panel", async () => {
   assert.equal((await api("/api/admin/users/" + su.body.user.id, { method: "DELETE", token: ad.body.token })).status, 200);
   assert.equal((await api("/api/admin/users", { token: ad.body.token })).body.users.length, 1);
 });
+
+test("admin edits a member's room permissions and role", async () => {
+  const ad = await api("/api/auth/login", { method: "POST", body: { login: "admin", password: "adminpass1" } });
+  const mk = async (name) => { const s = await api("/api/auth/signup", { method: "POST", body: { name, password: "password123" } }); await api("/api/admin/users/" + s.body.user.id, { method: "PATCH", token: ad.body.token, body: { approved: true } }); const l = await api("/api/auth/login", { method: "POST", body: { login: name, password: "password123" } }); return { id: s.body.user.id, token: l.body.token }; };
+  const teacher = await mk("Teacher9"), kid = await mk("Kid9");
+  const room = await api("/api/rooms", { method: "POST", token: teacher.token, body: { name: "R9" } });
+  const rid = room.body.room?.id || room.body.id;
+  const inv = await api(`/api/rooms/${rid}`, { token: teacher.token });
+  const join = await api(`/api/join/${inv.body.room.inviteToken}`, { method: "POST", token: kid.token, body: {} });
+  const find = async () => (await api("/api/admin/users", { token: ad.body.token })).body.users.find((u) => u.id === kid.id).rooms.find((r) => r.roomId === rid);
+  assert.ok(await find(), "membership exists " + join.status);
+  assert.equal((await api(`/api/admin/rooms/${rid}/members/${kid.id}`, { method: "PATCH", token: kid.token, body: { perms: { draw: false } } })).status, 403);
+  assert.equal((await api(`/api/admin/rooms/${rid}/members/${kid.id}`, { method: "PATCH", token: ad.body.token, body: { perms: { draw: false, chat: false } } })).status, 200);
+  let r = await find(); assert.equal(r.perms.draw, false); assert.equal(r.perms.chat, false); assert.equal(r.overridden, true);
+  assert.equal((await api(`/api/admin/rooms/${rid}/members/${kid.id}`, { method: "PATCH", token: ad.body.token, body: { role: "viewer" } })).status, 200);
+  assert.equal((await find()).role, "viewer");
+  assert.equal((await api(`/api/admin/rooms/${rid}/members/${teacher.id}`, { method: "PATCH", token: ad.body.token, body: { role: "viewer" } })).status, 400); // owner fixed
+});
