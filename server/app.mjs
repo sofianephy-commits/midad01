@@ -18,6 +18,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   const db = openDb(dbPath);
   const q = {
     userByEmail: db.prepare("SELECT * FROM users WHERE email = ?"),
+    userByName: db.prepare("SELECT id FROM users WHERE lower(name) = ? LIMIT 1"),
     userById: db.prepare("SELECT id,email,name FROM users WHERE id = ?"),
     insUser: db.prepare("INSERT INTO users (id,email,name,salt,hash,created_at) VALUES (?,?,?,?,?,?)"),
     insSession: db.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)"),
@@ -102,22 +103,36 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   const routes = [];
   const route = (method, re, fn, auth = false) => routes.push({ method, re, fn, auth });
 
+  // Accounts: new users sign up with a unique name + password (no email). Their login key is "u:<name>" (it never
+  // contains "@", so it cannot clash with an email). Accounts created earlier with an email keep logging in by email.
+  const nameKey = (n) => "u:" + n.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
   route("POST", /^\/api\/auth\/signup$/, async (req, res) => {
     const { email, password, name } = await readBody(req);
-    if (!validEmail(email)) return json(res, 400, { error: "invalid_email" });
     if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
     if (typeof name !== "string" || !name.trim() || name.length > 60) return json(res, 400, { error: "invalid_name" });
-    const em = email.toLowerCase();
-    if (q.userByEmail.get(em)) return json(res, 409, { error: "email_taken" });
+    let key;
+    if (email !== undefined && email !== null && email !== "") { // legacy / optional email signup
+      if (!validEmail(email)) return json(res, 400, { error: "invalid_email" });
+      key = email.toLowerCase();
+      if (q.userByEmail.get(key)) return json(res, 409, { error: "email_taken" });
+    } else {
+      if (name.includes("@")) return json(res, 400, { error: "invalid_name" });
+      key = nameKey(name);
+      if (q.userByEmail.get(key) || q.userByName.get(key.slice(2))) return json(res, 409, { error: "name_taken" });
+    }
     const id = rid(8); const { salt, hash } = hashPassword(password);
-    q.insUser.run(id, em, name.trim(), salt, hash, Date.now());
-    json(res, 201, { token: newSession(id), user: { id, email: em, name: name.trim() } });
+    q.insUser.run(id, key, name.trim().replace(/\s+/g, " "), salt, hash, Date.now());
+    json(res, 201, { token: newSession(id), user: { id, email: key.includes("@") ? key : null, name: name.trim() } });
   });
   route("POST", /^\/api\/auth\/login$/, async (req, res) => {
-    const { email, password } = await readBody(req);
-    const u = typeof email === "string" && typeof password === "string" ? q.userByEmail.get(email.toLowerCase()) : null;
+    const body = await readBody(req); const ident = body.login ?? body.email, password = body.password;
+    let u = null;
+    if (typeof ident === "string" && typeof password === "string") {
+      const id = ident.trim();
+      u = q.userByEmail.get(id.includes("@") ? id.toLowerCase() : nameKey(id));
+    }
     if (!u || !verifyPassword(password, u.salt, u.hash)) return json(res, 401, { error: "bad_credentials" });
-    json(res, 200, { token: newSession(u.id), user: { id: u.id, email: u.email, name: u.name } });
+    json(res, 200, { token: newSession(u.id), user: { id: u.id, email: u.email.includes("@") ? u.email : null, name: u.name } });
   });
   route("POST", /^\/api\/auth\/logout$/, async (req, res) => { q.delSession.run(tokenOf(req)); json(res, 200, { ok: true }); });
   route("GET", /^\/api\/me$/, async (req, res, u) => json(res, 200, { user: u }), true);

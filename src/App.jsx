@@ -17,15 +17,16 @@ function Auth({ onAuth }) {
     e.preventDefault(); setErr(""); setInfo("");
     try {
       if (mode === "forgot") { await api("/auth/reset-request", { method: "POST", body: { email: f.email } }); setInfo(t.resetSent); return; }
-      const r = await api(`/auth/${mode}`, { method: "POST", body: f });
+      const r = await api(`/auth/${mode}`, { method: "POST", body: mode === "signup" ? { name: f.name, password: f.password } : { login: f.email, password: f.password } });
       setToken(r.token); onAuth(r.user);
     } catch (x) { setErr(errText(t, x)); }
   }
   return (
     <form className="card" onSubmit={submit}>
       <div className="top"><h2 style={{ margin: 0 }}>✏️ {t.app}</h2><LangBtn /></div>
-      {mode === "signup" && <input placeholder={t.name} value={f.name} onChange={set("name")} required />}
-      <input type="email" placeholder={t.email} value={f.email} onChange={set("email")} required dir="ltr" />
+      {mode === "signup" && <input placeholder={t.name} value={f.name} onChange={set("name")} required maxLength={60} autoComplete="username" />}
+      {mode === "login" && <input placeholder={t.loginId} value={f.email} onChange={set("email")} required dir="ltr" autoComplete="username" />}
+      {mode === "forgot" && <input type="email" placeholder={t.email} value={f.email} onChange={set("email")} required dir="ltr" />}
       {mode !== "forgot" && <input type="password" placeholder={t.password} value={f.password} onChange={set("password")} required dir="ltr" />}
       {err && <div className="err">{err}</div>}{info && <div className="muted">{info}</div>}
       <button className="primary">{mode === "login" ? t.login : mode === "signup" ? t.signup : t.sendReset}</button>

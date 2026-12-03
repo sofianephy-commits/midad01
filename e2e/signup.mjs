@@ -1,0 +1,15 @@
+const base = process.env.BASE || "http://localhost:8788";
+const post = (p, b) => fetch(base + "/api" + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then(async (r) => ({ s: r.status, j: await r.json() }));
+const n = "طالب" + Date.now();
+const ok = (c, m) => console.log(c ? "PASS" : "FAIL", m);
+let r = await post("/auth/signup", { name: n, password: "password123" }); ok(r.s === 201 && r.j.user.email === null, "signup name+password only " + r.s);
+r = await post("/auth/signup", { name: n.toUpperCase(), password: "password123" }); ok(r.s === 409 && r.j.error === "name_taken", "duplicate name -> name_taken " + r.s);
+r = await post("/auth/login", { login: n, password: "password123" }); ok(r.s === 200, "login by name " + r.s);
+r = await post("/auth/login", { login: "  " + n + " ", password: "password123" }); ok(r.s === 200, "login by name (spaces) " + r.s);
+r = await post("/auth/login", { login: n, password: "wrongwrong" }); ok(r.s === 401, "wrong password 401");
+r = await post("/auth/signup", { name: "x@y", password: "password123" }); ok(r.s === 400, "name with @ rejected");
+r = await post("/auth/signup", { name: "short", password: "123" }); ok(r.s === 400, "weak password rejected");
+const em = "legacy" + Date.now() + "@t.io";
+r = await post("/auth/signup", { email: em, name: "Legacy", password: "password123" }); ok(r.s === 201, "legacy email signup still works");
+r = await post("/auth/login", { email: em.toUpperCase(), password: "password123" }); ok(r.s === 200 && r.j.user.email === em, "email login (old body field 'email')");
+r = await post("/auth/login", { login: em, password: "password123" }); ok(r.s === 200, "email login (new field 'login')");
