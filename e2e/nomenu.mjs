@@ -10,6 +10,6 @@ const room = (await j("/rooms", r.token, "POST", { name: "menu" })).room;
 await p.goto(base + "/r/" + room.id); await p.waitForSelector(".excalidraw", { timeout: 25000 }); await sleep(2000);
 const vis = await p.evaluate(() => { const e = document.querySelector(".main-menu-trigger"); return e ? getComputedStyle(e).display + " " + e.getBoundingClientRect().width : "absent"; });
 console.log("trigger:", vis);
-console.log("any visible hamburger/menu:", await p.evaluate(() => [...document.querySelectorAll(".main-menu-trigger,.dropdown-menu,[data-testid=main-menu-trigger]")].filter((e) => e.getBoundingClientRect().width > 0).length));
+console.log("any visible hamburger/menu:", await p.evaluate(() => [...document.querySelectorAll(".main-menu-trigger,.dropdown-menu,.help-icon")].filter((e) => e.getBoundingClientRect().width > 0).length));
 await p.screenshot({ path: "/tmp/nomenu.png" });
 await j("/rooms/" + room.id, r.token, "DELETE"); await b.close();

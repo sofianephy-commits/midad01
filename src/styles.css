@@ -39,4 +39,4 @@ input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%
 .modal .card{width:90%;max-width:420px}.meter{height:8px;background:#e5e7ef;border-radius:4px;overflow:hidden}.meter div{height:100%;background:#2f9e44}
 
 /* No Excalidraw main menu (hamburger) for users */
-.excalidraw .main-menu-trigger, .excalidraw .dropdown-menu { display: none !important; }
+.excalidraw .main-menu-trigger, .excalidraw .dropdown-menu, .excalidraw .help-icon { display: none !important; }
