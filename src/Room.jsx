@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Excalidraw, reconcileElements, exportToBlob, CaptureUpdateAction, convertToExcalidrawElements } from "@excalidraw/excalidraw";
+import { Excalidraw, MainMenu, reconcileElements, exportToBlob, CaptureUpdateAction, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { api, getToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
@@ -233,8 +233,10 @@ export default function Room({ roomId, user }) {
       {!canDraw && <div className="banner">{t.viewOnly}</div>}
       {notice && <div className="banner">{notice}</div>}
       <div className="main">
-        <div className="board" dir="ltr">
-          <Excalidraw excalidrawAPI={setApi} onChange={onChange} onPointerUpdate={onPointer} onScrollChange={onScroll} viewModeEnabled={!canDraw} langCode={document.documentElement.lang === "ar" ? "ar-SA" : "en"} isCollaborating UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }} />
+        <div className="board" dir="ltr" onKeyDownCapture={(e) => { if (e.key === "?" || (e.key === "/" && (e.ctrlKey || e.metaKey))) { e.stopPropagation(); e.preventDefault(); } }}>
+          <Excalidraw excalidrawAPI={setApi} onChange={onChange} onPointerUpdate={onPointer} onScrollChange={onScroll} viewModeEnabled={!canDraw} langCode={document.documentElement.lang === "ar" ? "ar-SA" : "en"} isCollaborating UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }}>
+            <MainMenu><MainMenu.DefaultItems.SaveAsImage /><MainMenu.DefaultItems.SearchMenu /><MainMenu.DefaultItems.ToggleTheme /></MainMenu>
+          </Excalidraw>
         </div>
         <div className={"side" + (side ? "" : " closed")}>
           <div className="row"><button className={tab === "people" ? "primary" : ""} onClick={() => setTab("people")}>👥 {t.participants}</button><button className={tab === "chat" ? "primary" : ""} onClick={() => setTab("chat")}>💬 {t.chat}</button></div>
