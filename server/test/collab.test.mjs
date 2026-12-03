@@ -8,7 +8,7 @@ const api = async (path, { method = "GET", token, body } = {}) => {
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json() };
 };
-const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { email: `${n}@t.io`, password: "password123", name: n } })).body;
+const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { password: "password123", name: n } })).body;
 function connect(roomId, token) {
   const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}`);
   const msgs = []; const waiters = [];
@@ -84,7 +84,7 @@ test("private rooms are not reachable by outsiders, locked rooms refuse joins", 
 
 test("auth: wrong password, reset flow invalidates sessions", async () => {
   const u = await signup("rick");
-  assert.equal((await api("/api/auth/login", { method: "POST", body: { email: "rick@t.io", password: "nope-nope" } })).status, 401);
+  assert.equal((await api("/api/auth/login", { method: "POST", body: { login: "rick", password: "nope-nope" } })).status, 401);
   assert.equal((await api("/api/me", { token: u.token })).status, 200);
   assert.equal((await api("/api/me")).status, 401);
 });

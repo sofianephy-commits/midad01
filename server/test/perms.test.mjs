@@ -8,7 +8,7 @@ const api = async (path, { method = "GET", token, body } = {}) => {
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json() };
 };
-const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { email: `${n}@p.io`, password: "password123", name: n } })).body;
+const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { password: "password123", name: n } })).body;
 function connect(roomId, token) {
   const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}`);
   const msgs = [];
@@ -109,7 +109,7 @@ test("rtc: not configured -> honest 503; configured -> token grants follow serve
   const a1 = mk({ dbPath: ":memory:", log: { log() {} }, env: { LIVEKIT_URL: "ws://127.0.0.1:1", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s".repeat(40), ENABLE_VIDEO: "1" } });
   const p1 = await a1.listen(0); const b1 = `http://localhost:${p1}`;
   const call = async (path, token, method = "GET", body) => { const r = await fetch(b1 + path, { method, headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
-  const su = async (n) => (await fetch(b1 + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: n + "@r.io", password: "password123", name: n }) }).then((r) => r.json()));
+  const su = async (n) => (await fetch(b1 + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "password123", name: n }) }).then((r) => r.json()));
   const h = await su("rh"), p = await su("rp"), out = await su("ro");
   const room = (await call("/api/rooms", h.token, "POST", { name: "rtc" })).body.room;
   await call("/api/join/" + room.inviteToken, p.token, "POST", {});
@@ -131,7 +131,7 @@ test("rtc: not configured -> honest 503; configured -> token grants follow serve
 test("rtc: audio-only by default, even for hosts", async () => {
   const a = mk({ dbPath: ":memory:", log: { log() {} }, env: { LIVEKIT_URL: "ws://127.0.0.1:1", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s".repeat(40) } });
   const port = await a.listen(0), b = `http://localhost:${port}`;
-  const h = await fetch(b + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "ao@r.io", password: "password123", name: "ao" }) }).then((r) => r.json());
+  const h = await fetch(b + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "password123", name: "ao" }) }).then((r) => r.json());
   const hd = { "content-type": "application/json", authorization: "Bearer " + h.token };
   const room = (await fetch(b + "/api/rooms", { method: "POST", headers: hd, body: JSON.stringify({ name: "x" }) }).then((r) => r.json())).room;
   const tok = (await fetch(`${b}/api/rooms/${room.id}/rtc-token`, { method: "POST", headers: hd }).then((r) => r.json())).token;

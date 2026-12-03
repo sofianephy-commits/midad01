@@ -5,4 +5,7 @@ export const config = {
   maxFileBytes: Number(process.env.MAX_FILE_BYTES || 5 * 1024 * 1024),
   maxWsPayload: Number(process.env.MAX_WS_PAYLOAD || 12 * 1024 * 1024),
   sessionDays: 30,
+  // single-device login: a session counts as "in use" while its client has pinged within this many seconds
+  restartGraceSec: Number(process.env.RESTART_GRACE_SEC || 45), // after a server restart, stored sessions stay "in use" this long (clients ping every 40 s)
+  sessionIdleSec: Number(process.env.SESSION_IDLE_SEC || 180),
 };

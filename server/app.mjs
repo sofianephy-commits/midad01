@@ -19,15 +19,17 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   const q = {
     userByEmail: db.prepare("SELECT * FROM users WHERE email = ?"),
     userByName: db.prepare("SELECT id FROM users WHERE lower(name) = ? LIMIT 1"),
-    userById: db.prepare("SELECT id,email,name FROM users WHERE id = ?"),
+    userById: db.prepare("SELECT id,name FROM users WHERE id = ?"),
     insUser: db.prepare("INSERT INTO users (id,email,name,salt,hash,created_at) VALUES (?,?,?,?,?,?)"),
     insSession: db.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)"),
-    sessionUser: db.prepare("SELECT u.id,u.email,u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?"),
+    sessionUser: db.prepare("SELECT u.id,u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?"),
     delSession: db.prepare("DELETE FROM sessions WHERE token=?"),
     insReset: db.prepare("INSERT INTO resets (token,user_id,expires_at) VALUES (?,?,?)"),
     getReset: db.prepare("SELECT * FROM resets WHERE token=? AND expires_at>?"),
     delReset: db.prepare("DELETE FROM resets WHERE token=?"),
     setPw: db.prepare("UPDATE users SET salt=?, hash=? WHERE id=?"),
+    userSessions: db.prepare("SELECT token FROM sessions WHERE user_id=? AND expires_at>?"),
+    allSessions: db.prepare("SELECT token FROM sessions WHERE expires_at>?"),
     delUserSessions: db.prepare("DELETE FROM sessions WHERE user_id=?"),
     insRoom: db.prepare("INSERT INTO rooms (id,name,owner_id,invite_token,visibility,passcode,created_at) VALUES (?,?,?,?,?,?,?)"),
     roomById: db.prepare("SELECT * FROM rooms WHERE id=?"),
@@ -67,8 +69,20 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     req.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}); } catch { reject(new Error("bad json")); } });
   });
   const tokenOf = (req) => (req.headers.authorization || "").replace(/^Bearer /, "");
-  const userOf = (token) => (token ? q.sessionUser.get(token, Date.now()) : null);
-  const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); return t; };
+  // Single-device login. "Active" = the session's client pinged (any authenticated request or POST /api/auth/heartbeat)
+  // within sessionIdleSec, or the user has an open room socket. Kept in memory (no DB writes per ping); after a
+  // restart every stored session gets a fresh grace period so nobody is double-logged-in by the restart itself.
+  const seen = new Map(); const idleMs = () => config.sessionIdleSec * 1000;
+  for (const r of q.allSessions.all(Date.now())) seen.set(r.token, Date.now() - idleMs() + config.restartGraceSec * 1000);
+  const userOf = (token) => { const u = token ? q.sessionUser.get(token, Date.now()) : null; if (u) seen.set(token, Date.now()); return u; };
+  const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); seen.set(t, Date.now()); return t; };
+  const hasLiveSocket = (uid) => { for (const c of wss.clients) if (c.user?.id === uid && c.readyState === 1) return true; return false; };
+  // true if another device is currently using this account; otherwise clears its stale sessions
+  const inUseElsewhere = (uid) => {
+    const now = Date.now(), toks = q.userSessions.all(uid, now).map((r) => r.token);
+    if (toks.some((t) => now - (seen.get(t) || 0) < idleMs()) || hasLiveSocket(uid)) return true;
+    q.delUserSessions.run(uid); for (const t of toks) seen.delete(t); return false;
+  };
   const publicRoom = (r, role) => ({ id: r.id, name: r.name, visibility: r.visibility, locked: !!r.locked, waiting: !!r.waiting, chatOff: !!r.chat_off, micLock: !!r.mic_lock, role, hasPasscode: !!r.passcode, ...(can(role, "manage") ? { inviteToken: r.invite_token, passcode: r.passcode } : {}) });
   const validEmail = (e) => typeof e === "string" && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e);
 
@@ -103,56 +117,28 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   const routes = [];
   const route = (method, re, fn, auth = false) => routes.push({ method, re, fn, auth });
 
-  // Accounts: new users sign up with a unique name + password (no email). Their login key is "u:<name>" (it never
-  // contains "@", so it cannot clash with an email). Accounts created earlier with an email keep logging in by email.
+  // Accounts: name + password only (no email anywhere). The unique login key is "u:<name>", case-insensitive.
   const nameKey = (n) => "u:" + n.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
   route("POST", /^\/api\/auth\/signup$/, async (req, res) => {
-    const { email, password, name } = await readBody(req);
-    if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
+    const { password, name } = await readBody(req);
     if (typeof name !== "string" || !name.trim() || name.length > 60) return json(res, 400, { error: "invalid_name" });
-    let key;
-    if (email !== undefined && email !== null && email !== "") { // legacy / optional email signup
-      if (!validEmail(email)) return json(res, 400, { error: "invalid_email" });
-      key = email.toLowerCase();
-      if (q.userByEmail.get(key)) return json(res, 409, { error: "email_taken" });
-    } else {
-      if (name.includes("@")) return json(res, 400, { error: "invalid_name" });
-      key = nameKey(name);
-      if (q.userByEmail.get(key) || q.userByName.get(key.slice(2))) return json(res, 409, { error: "name_taken" });
-    }
-    const id = rid(8); const { salt, hash } = hashPassword(password);
-    q.insUser.run(id, key, name.trim().replace(/\s+/g, " "), salt, hash, Date.now());
-    json(res, 201, { token: newSession(id), user: { id, email: key.includes("@") ? key : null, name: name.trim() } });
+    if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
+    const key = nameKey(name);
+    if (q.userByEmail.get(key)) return json(res, 409, { error: "name_taken" });
+    const id = rid(8); const { salt, hash } = hashPassword(password); const shown = name.trim().replace(/\s+/g, " ");
+    q.insUser.run(id, key, shown, salt, hash, Date.now());
+    json(res, 201, { token: newSession(id), user: { id, name: shown } });
   });
   route("POST", /^\/api\/auth\/login$/, async (req, res) => {
-    const body = await readBody(req); const ident = body.login ?? body.email, password = body.password;
-    let u = null;
-    if (typeof ident === "string" && typeof password === "string") {
-      const id = ident.trim();
-      u = q.userByEmail.get(id.includes("@") ? id.toLowerCase() : nameKey(id));
-    }
+    const { login, password } = await readBody(req);
+    const u = typeof login === "string" && login.trim() && typeof password === "string" ? q.userByEmail.get(nameKey(login)) : null;
     if (!u || !verifyPassword(password, u.salt, u.hash)) return json(res, 401, { error: "bad_credentials" });
-    json(res, 200, { token: newSession(u.id), user: { id: u.id, email: u.email.includes("@") ? u.email : null, name: u.name } });
+    if (inUseElsewhere(u.id)) return json(res, 409, { error: "account_in_use" });
+    json(res, 200, { token: newSession(u.id), user: { id: u.id, name: u.name } });
   });
-  route("POST", /^\/api\/auth\/logout$/, async (req, res) => { q.delSession.run(tokenOf(req)); json(res, 200, { ok: true }); });
+  route("POST", /^\/api\/auth\/heartbeat$/, async (req, res) => json(res, 200, { ok: true }), true);
+  route("POST", /^\/api\/auth\/logout$/, async (req, res) => { q.delSession.run(tokenOf(req)); seen.delete(tokenOf(req)); json(res, 200, { ok: true }); });
   route("GET", /^\/api\/me$/, async (req, res, u) => json(res, 200, { user: u }), true);
-  // No mail server is bundled (everything is free/self-hosted). The reset link is written to the server log;
-  // wiring SMTP is an optional later step.
-  route("POST", /^\/api\/auth\/reset-request$/, async (req, res) => {
-    const { email } = await readBody(req);
-    const u = typeof email === "string" ? q.userByEmail.get(email.toLowerCase()) : null;
-    if (u) { const t = rid(24); q.insReset.run(t, u.id, Date.now() + 3600e3); log.log(`[midad] password reset for ${u.email}: /reset?token=${t}`); }
-    json(res, 200, { ok: true });
-  });
-  route("POST", /^\/api\/auth\/reset-confirm$/, async (req, res) => {
-    const { token, password } = await readBody(req);
-    if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
-    const r = typeof token === "string" ? q.getReset.get(token, Date.now()) : null;
-    if (!r) return json(res, 400, { error: "bad_token" });
-    const { salt, hash } = hashPassword(password);
-    q.setPw.run(salt, hash, r.user_id); q.delReset.run(token); q.delUserSessions.run(r.user_id);
-    json(res, 200, { ok: true });
-  });
   route("GET", /^\/api\/rooms$/, async (req, res, u) => json(res, 200, { rooms: q.roomsForUser.all(u.id).map((r) => ({ ...r, locked: !!r.locked })) }), true);
   route("POST", /^\/api\/rooms$/, async (req, res, u) => {
     const { name, visibility = "private", passcode = null } = await readBody(req);

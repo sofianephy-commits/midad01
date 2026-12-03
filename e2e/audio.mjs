@@ -7,7 +7,7 @@ const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", hea
 async function user(name) {
   const ctx = await b.createBrowserContext(); const p = await ctx.newPage(); await p.setViewport({ width: 1300, height: 800 });
   p.on("pageerror", (e) => console.log("PAGEERROR", name, e.message));
-  const r = await fetch(base + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: name + Date.now() + "@t.io", password: "password123", name }) }).then((x) => x.json());
+  const r = await fetch(base + "/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "password123", name: name + Date.now() }) }).then((x) => x.json());
   await p.evaluateOnNewDocument((t) => { localStorage.setItem("token", t); localStorage.setItem("lang", "en"); }, r.token);
   return { p, token: r.token, user: r.user };
 }
