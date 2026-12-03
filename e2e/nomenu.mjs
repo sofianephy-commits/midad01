@@ -1,0 +1,15 @@
+import puppeteer from "puppeteer-core";
+const base = process.env.BASE || "http://localhost:8788";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"], headless: "new" });
+const p = await b.newPage(); await p.setViewport({ width: 1100, height: 800 });
+const j = (path, token, method = "GET", body) => fetch(base + "/api" + path, { method, headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: body && JSON.stringify(body) }).then((x) => x.json());
+const r = await j("/auth/signup", "", "POST", { email: "menu" + Date.now() + "@t.io", password: "password123", name: "menu" });
+await p.evaluateOnNewDocument((t) => localStorage.setItem("token", t), r.token);
+const room = (await j("/rooms", r.token, "POST", { name: "menu" })).room;
+await p.goto(base + "/r/" + room.id); await p.waitForSelector(".excalidraw", { timeout: 25000 }); await sleep(2000);
+const vis = await p.evaluate(() => { const e = document.querySelector(".main-menu-trigger"); return e ? getComputedStyle(e).display + " " + e.getBoundingClientRect().width : "absent"; });
+console.log("trigger:", vis);
+console.log("any visible hamburger/menu:", await p.evaluate(() => [...document.querySelectorAll(".main-menu-trigger,.dropdown-menu,[data-testid=main-menu-trigger]")].filter((e) => e.getBoundingClientRect().width > 0).length));
+await p.screenshot({ path: "/tmp/nomenu.png" });
+await j("/rooms/" + room.id, r.token, "DELETE"); await b.close();

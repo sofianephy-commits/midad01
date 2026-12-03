@@ -37,3 +37,6 @@ input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%
 .tname{position:absolute;bottom:0;inset-inline:0;background:#0009;font-size:12px;padding:2px 6px}
 .modal{position:fixed;inset:0;background:#0006;z-index:50;display:flex;align-items:center;justify-content:center}
 .modal .card{width:90%;max-width:420px}.meter{height:8px;background:#e5e7ef;border-radius:4px;overflow:hidden}.meter div{height:100%;background:#2f9e44}
+
+/* No Excalidraw main menu (hamburger) for users */
+.excalidraw .main-menu-trigger, .excalidraw .dropdown-menu { display: none !important; }
