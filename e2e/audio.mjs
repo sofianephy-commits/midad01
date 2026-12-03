@@ -1,7 +1,7 @@
 import puppeteer from "puppeteer-core";
 import WebSocket from "ws";
 import { RoomServiceClient } from "livekit-server-sdk";
-const base = "http://localhost:8788"; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const base = process.env.BASE || "http://localhost:8788"; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const lk = new RoomServiceClient(process.env.LK_HTTP || "http://localhost:7880", process.env.LIVEKIT_API_KEY || "devkey", process.env.LIVEKIT_API_SECRET || "secret");
 const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: "new", args: ["--no-sandbox", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
 async function user(name) {
@@ -27,7 +27,7 @@ ok((await tracks(G)).length === 0, "joining does NOT turn the mic on by itself")
 await click(G.p, "Microphone"); await sleep(2000);
 let gt = await tracks(G); ok(gt.length === 1 && !gt[0].muted, "guest turns own mic on -> published " + JSON.stringify(gt));
 // host mutes guest via WS
-const hw = new WebSocket(`ws://localhost:8788/ws?room=${room.id}&token=${H.token}`); await new Promise((r) => hw.on("open", r)); await sleep(500);
+const hw = new WebSocket(`${base.replace(/^http/, "ws")}/ws?room=${room.id}&token=${H.token}`); await new Promise((r) => hw.on("open", r)); await sleep(500);
 hw.send(JSON.stringify({ t: "mute", userId: G.user.id })); await sleep(1500);
 gt = await tracks(G); ok(gt.length === 1 && gt[0].muted, "host 'mute now' mutes guest " + JSON.stringify(gt));
 // revoke mic permission -> SFU drops publishing

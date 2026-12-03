@@ -1,5 +1,5 @@
 import puppeteer from "puppeteer-core";
-const base = "http://localhost:8788";
+const base = process.env.BASE || "http://localhost:8788";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const b = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"], headless: "new" });
 async function user(name) {
@@ -23,7 +23,7 @@ const count = (p) => p.evaluate(() => JSON.parse(localStorage.getItem("x") || "0
 await H.p.screenshot({ path: "/tmp/host.png" }); await G.p.screenshot({ path: "/tmp/guest.png" });
 // verify via server state through a fresh WS init
 const WS = (await import("ws")).default;
-const ws = new WS(`ws://localhost:8788/ws?room=${room.id}&token=${H.token}`);
+const ws = new WS(`${base.replace(/^http/, "ws")}/ws?room=${room.id}&token=${H.token}`);
 const init = await new Promise((res) => ws.on("message", (d) => { const m = JSON.parse(d); if (m.t === "init") res(m); }));
 console.log("server elements:", init.pages[0].elements.map((e) => e.type));
 ws.close(); await b.close();
