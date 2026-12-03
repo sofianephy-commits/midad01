@@ -2,13 +2,14 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { createApp } from "../app.mjs";
+import { approvedSignup, TEST_ENV } from "./helpers.mjs";
 
 let app, base, port;
 const api = async (path, { method = "GET", token, body } = {}) => {
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json() };
 };
-const signup = async (n) => (await api("/api/auth/signup", { method: "POST", body: { password: "password123", name: n } })).body;
+const signup = (n) => approvedSignup(base, n);
 function connect(roomId, token) {
   const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}`);
   const msgs = []; const waiters = [];
@@ -23,7 +24,7 @@ function connect(roomId, token) {
 const el = (id, version = 1) => ({ id, type: "rectangle", version, versionNonce: 5, isDeleted: false, x: 0, y: 0 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-before(async () => { app = createApp({ dbPath: ":memory:", log: { log() {} } }); port = await app.listen(0); base = `http://localhost:${port}`; });
+before(async () => { app = createApp({ dbPath: ":memory:", log: { log() {} }, env: TEST_ENV }); port = await app.listen(0); base = `http://localhost:${port}`; });
 after(() => app.close());
 
 test("sync, viewer blocked, role revoke applies live, persistence", async () => {

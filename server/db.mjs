@@ -37,5 +37,9 @@ export function openDb(path = config.dbPath) {
       id TEXT NOT NULL, room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
       mime TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (room_id, id));
   `);
+  // admin approval: existing rows stay approved (default 1); new signups are inserted with approved=0
+  const cols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
+  if (!cols.includes("approved")) db.exec("ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1");
+  if (!cols.includes("is_admin")) db.exec("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0");
   return db;
 }

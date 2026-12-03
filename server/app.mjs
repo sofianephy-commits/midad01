@@ -20,9 +20,16 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     userByEmail: db.prepare("SELECT * FROM users WHERE email = ?"),
     userByName: db.prepare("SELECT id FROM users WHERE lower(name) = ? LIMIT 1"),
     userById: db.prepare("SELECT id,name FROM users WHERE id = ?"),
-    insUser: db.prepare("INSERT INTO users (id,email,name,salt,hash,created_at) VALUES (?,?,?,?,?,?)"),
+    insUser: db.prepare("INSERT INTO users (id,email,name,salt,hash,created_at,approved,is_admin) VALUES (?,?,?,?,?,?,?,?)"),
+    adminMemberships: db.prepare("SELECT m.user_id,m.room_id,r.name AS room_name,m.role,m.banned,m.pending,m.perms FROM members m JOIN rooms r ON r.id=m.room_id"),
+    adminList: db.prepare("SELECT id,name,approved,is_admin,created_at FROM users ORDER BY approved ASC, created_at DESC"),
+    userRow: db.prepare("SELECT * FROM users WHERE id = ?"),
+    setName: db.prepare("UPDATE users SET name=?, email=? WHERE id=?"),
+    setApproved: db.prepare("UPDATE users SET approved=? WHERE id=?"),
+    setAdmin: db.prepare("UPDATE users SET is_admin=1, approved=1 WHERE id=?"),
+    delUser: db.prepare("DELETE FROM users WHERE id=?"),
     insSession: db.prepare("INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)"),
-    sessionUser: db.prepare("SELECT u.id,u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?"),
+    sessionUser: db.prepare("SELECT u.id,u.name,u.is_admin,u.approved FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?"),
     delSession: db.prepare("DELETE FROM sessions WHERE token=?"),
     insReset: db.prepare("INSERT INTO resets (token,user_id,expires_at) VALUES (?,?,?)"),
     getReset: db.prepare("SELECT * FROM resets WHERE token=? AND expires_at>?"),
@@ -74,9 +81,17 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   // restart every stored session gets a fresh grace period so nobody is double-logged-in by the restart itself.
   const seen = new Map(); const idleMs = () => config.sessionIdleSec * 1000;
   for (const r of q.allSessions.all(Date.now())) seen.set(r.token, Date.now() - idleMs() + config.restartGraceSec * 1000);
-  const userOf = (token) => { const u = token ? q.sessionUser.get(token, Date.now()) : null; if (u) seen.set(token, Date.now()); return u; };
+  const userOf = (token) => { let u = token ? q.sessionUser.get(token, Date.now()) : null; if (u && !u.approved) u = null; if (u) { seen.set(token, Date.now()); u = { id: u.id, name: u.name, is_admin: !!u.is_admin }; } return u; };
   const newSession = (uid) => { const t = rid(32); q.insSession.run(t, uid, Date.now() + config.sessionDays * 864e5); seen.set(t, Date.now()); return t; };
   const hasLiveSocket = (uid) => { for (const c of wss.clients) if (c.user?.id === uid && c.readyState === 1) return true; return false; };
+  // Admin account: created on start from ADMIN_PASSWORD (env; never stored in the repo). An existing admin keeps the
+  // password it has now (so a change made in the panel survives restarts).
+  const nameKeyFor = (n) => "u:" + n.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  if (env.ADMIN_PASSWORD) {
+    const nm = config.adminName, key = nameKeyFor(nm), ex = q.userByEmail.get(key);
+    if (!ex) { const { salt, hash } = hashPassword(env.ADMIN_PASSWORD); q.insUser.run(rid(8), key, nm, salt, hash, Date.now(), 1, 1); log.log("[midad] admin account created"); }
+    else if (!ex.is_admin || !ex.approved) q.setAdmin.run(ex.id);
+  }
   // true if another device is currently using this account; otherwise clears its stale sessions
   const inUseElsewhere = (uid) => {
     const now = Date.now(), toks = q.userSessions.all(uid, now).map((r) => r.token);
@@ -126,16 +141,54 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     const key = nameKey(name);
     if (q.userByEmail.get(key)) return json(res, 409, { error: "name_taken" });
     const id = rid(8); const { salt, hash } = hashPassword(password); const shown = name.trim().replace(/\s+/g, " ");
-    q.insUser.run(id, key, shown, salt, hash, Date.now());
-    json(res, 201, { token: newSession(id), user: { id, name: shown } });
+    q.insUser.run(id, key, shown, salt, hash, Date.now(), 0, 0);
+    json(res, 201, { pending: true, user: { id, name: shown } }); // cannot enter until the admin approves
   });
   route("POST", /^\/api\/auth\/login$/, async (req, res) => {
     const { login, password } = await readBody(req);
     const u = typeof login === "string" && login.trim() && typeof password === "string" ? q.userByEmail.get(nameKey(login)) : null;
     if (!u || !verifyPassword(password, u.salt, u.hash)) return json(res, 401, { error: "bad_credentials" });
-    if (inUseElsewhere(u.id)) return json(res, 409, { error: "account_in_use" });
-    json(res, 200, { token: newSession(u.id), user: { id: u.id, name: u.name } });
+    if (!u.approved) return json(res, 403, { error: "pending_approval" });
+    if (!u.is_admin && inUseElsewhere(u.id)) return json(res, 409, { error: "account_in_use" }); // admin is exempt from single-device
+    json(res, 200, { token: newSession(u.id), user: { id: u.id, name: u.name, is_admin: !!u.is_admin } });
   });
+  // ---- admin panel API (admin only)
+  const adminOnly = (fn) => async (req, res, u, m) => (u.is_admin ? fn(req, res, u, m) : json(res, 403, { error: "admin_only" }));
+  route("GET", /^\/api\/admin\/users$/, adminOnly(async (req, res) => {
+    const byUser = new Map();
+    for (const m of q.adminMemberships.all()) {
+      let ov = {}; try { ov = JSON.parse(m.perms || "{}"); } catch {}
+      const list = byUser.get(m.user_id) || []; list.push({ roomId: m.room_id, roomName: m.room_name, role: m.role, banned: !!m.banned, pending: !!m.pending, perms: effPerms(m.role, ov), overridden: Object.keys(ov).length > 0 });
+      byUser.set(m.user_id, list);
+    }
+    const users = q.adminList.all().map((x) => ({ id: x.id, name: x.name, approved: !!x.approved, isAdmin: !!x.is_admin, createdAt: x.created_at, rooms: byUser.get(x.id) || [] }));
+    const matrix = Object.fromEntries(ROLES.map((r) => [r, effPerms(r, {})]));
+    json(res, 200, { users, matrix, roles: ROLES, keys: [...PERM_KEYS, "manage", "deleteRoom"] });
+  }), true);
+  route("PATCH", /^\/api\/admin\/users\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
+    const tgt = q.userRow.get(m[1]); if (!tgt) return json(res, 404, { error: "not_found" });
+    const { name, password, approved } = await readBody(req);
+    if (password !== undefined) {
+      if (typeof password !== "string" || password.length < 8) return json(res, 400, { error: "weak_password" });
+      const { salt, hash } = hashPassword(password); q.setPw.run(salt, hash, tgt.id); q.delUserSessions.run(tgt.id);
+    }
+    if (name !== undefined) {
+      if (typeof name !== "string" || !name.trim() || name.length > 60) return json(res, 400, { error: "invalid_name" });
+      const key = nameKey(name), other = q.userByEmail.get(key);
+      if (other && other.id !== tgt.id) return json(res, 409, { error: "name_taken" });
+      q.setName.run(name.trim().replace(/\s+/g, " "), key, tgt.id);
+    }
+    if (approved !== undefined) {
+      if (tgt.is_admin && !approved) return json(res, 400, { error: "cannot_change_admin" });
+      q.setApproved.run(approved ? 1 : 0, tgt.id); if (!approved) q.delUserSessions.run(tgt.id);
+    }
+    json(res, 200, { ok: true });
+  }), true);
+  route("DELETE", /^\/api\/admin\/users\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
+    const tgt = q.userRow.get(m[1]); if (!tgt) return json(res, 404, { error: "not_found" });
+    if (tgt.is_admin) return json(res, 400, { error: "cannot_change_admin" });
+    q.delUserSessions.run(tgt.id); q.delUser.run(tgt.id); json(res, 200, { ok: true });
+  }), true);
   route("POST", /^\/api\/auth\/heartbeat$/, async (req, res) => json(res, 200, { ok: true }), true);
   route("POST", /^\/api\/auth\/logout$/, async (req, res) => { q.delSession.run(tokenOf(req)); seen.delete(tokenOf(req)); json(res, 200, { ok: true }); });
   route("GET", /^\/api\/me$/, async (req, res, u) => json(res, 200, { user: u }), true);

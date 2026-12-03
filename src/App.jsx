@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api, getToken, setToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
 import Room from "./Room.jsx";
+import Admin from "./Admin.jsx";
 import { useUI } from "./ui.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
@@ -12,15 +13,16 @@ function Auth({ onAuth }) {
   const { t } = useT(); const ui = useUI();
   const [mode, setMode] = useState("login");
   const [f, setF] = useState({ email: "", password: "", name: "" });
-  const [fe, setFe] = useState({}); const [busy, setBusy] = useState(false);
+  const [fe, setFe] = useState({}); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState("");
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); if (fe[k]) setFe({ ...fe, [k]: "" }); };
-  const go = (m) => { setMode(m); setFe({}); setF({ email: "", password: "", name: "" }); };
+  const go = (m) => { setMode(m); setFe({}); setNotice(""); setF({ email: "", password: "", name: "" }); };
   function validate() {
     const e = {};
     if (!f.name.trim()) e.name = t.vName;
     if (!f.password) e.password = t.vPass; else if (mode === "signup" && f.password.length < 8) e.password = t.vPassShort;
     return e;
   }
+  const [showPw, setShowPw] = useState(false);
   async function submit(ev) {
     ev.preventDefault();
     const e = validate(); setFe(e);
@@ -28,10 +30,11 @@ function Auth({ onAuth }) {
     setBusy(true);
     try {
       const r = await api(`/auth/${mode}`, { method: "POST", body: mode === "signup" ? { name: f.name, password: f.password } : { login: f.name, password: f.password } });
-      setToken(r.token); onAuth(r.user); ui.toast(mode === "signup" ? t.accountCreated : t.signedIn, "success");
+      if (r.pending) { go("login"); setNotice(t.pendingSignup); ui.toast(t.pendingSignup, "success"); return; }
+      setToken(r.token); onAuth(r.user); ui.toast(t.signedIn, "success");
     } catch (x) {
       const m = errText(t, x); ui.toast(m, "error");
-      if (x.code === "name_taken" || x.code === "invalid_name") setFe({ name: m }); else if (x.code === "bad_credentials") setFe({ password: m }); else if (x.code === "account_in_use") setFe({ form: m });
+      if (x.code === "name_taken" || x.code === "invalid_name") setFe({ name: m }); else if (x.code === "bad_credentials") setFe({ password: m }); else if (x.code === "account_in_use" || x.code === "pending_approval") { setNotice(""); setFe({ form: m }); }
     } finally { setBusy(false); }
   }
   const fld = (k, input) => <div className="field">{input}{fe[k] && <div className="field-err">{fe[k]}</div>}</div>;
@@ -39,7 +42,8 @@ function Auth({ onAuth }) {
     <form className="card" onSubmit={submit} noValidate>
       <div className="top"><h2 style={{ margin: 0 }}>✏️ {t.app}</h2><LangBtn /></div>
       {fld("name", <input className={fe.name ? "bad" : ""} placeholder={t.name} value={f.name} onChange={set("name")} maxLength={60} autoComplete="username" />)}
-      {fld("password", <input className={fe.password ? "bad" : ""} type="password" placeholder={t.password} value={f.password} onChange={set("password")} dir="ltr" autoComplete={mode === "signup" ? "new-password" : "current-password"} />)}
+      {fld("password", <div className="pw"><input className={fe.password ? "bad" : ""} type={showPw ? "text" : "password"} placeholder={t.password} value={f.password} onChange={set("password")} dir="ltr" autoComplete={mode === "signup" ? "new-password" : "current-password"} /><button type="button" className="eye" aria-label="toggle password" onClick={() => setShowPw((v) => !v)}>{showPw ? "🙈" : "👁️"}</button></div>)}
+      {notice && <div className="okbox" role="status">{notice}</div>}
       {fe.form && <div className="field-err" role="alert">{fe.form}</div>}
       <button className="primary" disabled={busy}>{mode === "login" ? t.login : t.signup}</button>
       <div className="row">
@@ -52,8 +56,9 @@ function Auth({ onAuth }) {
 function Dashboard({ user, onLogout }) {
   const { t } = useT(); const ui = useUI();
   const [rooms, setRooms] = useState([]); const [name, setName] = useState(""); const [code, setCode] = useState(""); const [err, setErr] = useState("");
+  const [pendingN, setPendingN] = useState(0);
   const load = () => api("/rooms").then((r) => setRooms(r.rooms)).catch(() => {});
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); if (user.is_admin) api("/admin/users").then((d) => setPendingN(d.users.filter((u) => !u.approved && !u.isAdmin).length)).catch(() => {}); }, []);
   async function create(e) {
     e.preventDefault();
     if (!name.trim()) { setErr(t.vRoom); ui.toast(t.vRoom, "error"); return; }
@@ -65,7 +70,7 @@ function Dashboard({ user, onLogout }) {
   }
   return (
     <div className="wrap">
-      <div className="top"><h2>✏️ {t.app} · {user.name}</h2><div className="row"><LangBtn /><button onClick={onLogout}>{t.logout}</button></div></div>
+      <div className="top"><h2>✏️ {t.app} · {user.name}</h2><div className="row">{user.is_admin && <button className="primary" onClick={() => nav("/admin")}>🛡️ {t.adminPanel}{pendingN ? <span className="badge">{pendingN}</span> : null}</button>}<LangBtn /><button onClick={onLogout}>{t.logout}</button></div></div>
       <form className="row" onSubmit={create} noValidate>
         <input className={"grow" + (err && !name.trim() ? " bad" : "")} placeholder={t.roomName} value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} />
         <input style={{ width: 160 }} placeholder={t.optionalCode} value={code} onChange={(e) => setCode(e.target.value)} />
@@ -116,6 +121,7 @@ export default function App() {
   if (user === undefined) return null;
   if (!user) return <Auth onAuth={setUser} />;
   const logout = async () => { await api("/auth/logout", { method: "POST" }).catch(() => {}); setToken(null); setUser(null); nav("/"); };
+  if (path.startsWith("/admin")) return <Admin user={user} />;
   const room = path.match(/^\/r\/([\w-]+)/); const join = path.match(/^\/join\/([\w-]+)/);
   if (room) return <Room roomId={room[1]} user={user} />;
   if (join) return <Join token={join[1]} />;
