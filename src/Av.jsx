@@ -1,3 +1,4 @@
+import { useUI } from "./ui.jsx";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 // livekit-client is loaded from /vendor at runtime (keeps the main bundle small and the build light on memory)
 let lkPromise;
@@ -28,6 +29,7 @@ function Tile({ p, pinned, onPin, you }) {
 }
 
 export default function Av({ roomId, perms, t, event, onNotice, onState }) {
+  const ui = useUI();
   const [video, setVideo] = useState(false);
   const [phase, setPhase] = useState("off"); // off | prejoin | connecting | on | error
   const [err, setErr] = useState("");
@@ -93,7 +95,7 @@ export default function Av({ roomId, perms, t, event, onNotice, onState }) {
     if (!event || !room.current) return;
     const lp = room.current.localParticipant;
     if (event.t === "muted-by-host") { lp.setMicrophoneEnabled(false).catch(() => {}); onNotice(t.mutedByHost); }
-    if (event.t === "mic-invite" && confirm(t.micInvite)) toggle("mic");
+    if (event.t === "mic-invite") ui.confirm(t.micInvite).then((yes) => { if (yes) toggle("mic"); });
   }, [event]);
   // when a permission is revoked, stop the matching local track right away (the SFU also enforces it)
   useEffect(() => {

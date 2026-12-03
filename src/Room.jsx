@@ -4,6 +4,7 @@ import "@excalidraw/excalidraw/index.css";
 import { api, getToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
 import Av from "./Av.jsx";
+import { useUI } from "./ui.jsx";
 import { renderPdf, latexToSvg, exportPagesPdf } from "./tools.js";
 
 const COLORS = ["#e03131", "#2f9e44", "#1971c2", "#f08c00", "#9c36b5", "#0c8599"];
@@ -12,7 +13,7 @@ const PERM_KEYS = ["tools", "draw", "erase", "text", "shapes", "upload", "move",
 const NO_PERMS = {};
 
 export default function Room({ roomId, user }) {
-  const { t } = useT();
+  const { t } = useT(); const ui = useUI();
   const [api_, setApi] = useState(null);
   const [status, setStatus] = useState("connecting");
   const [role, setRole] = useState("participant");
@@ -24,7 +25,6 @@ export default function Room({ roomId, user }) {
   const [members, setMembers] = useState([]);
   const [side, setSide] = useState(window.innerWidth > 700);
   const [tab, setTab] = useState("people");
-  const [notice, setNotice] = useState("");
   const [ended, setEnded] = useState(false);
   const [pendingGuest, setPendingGuest] = useState(false);
   const [saved, setSaved] = useState(true);
@@ -45,7 +45,7 @@ export default function Room({ roomId, user }) {
   const manage = !!perms.manage;
   const canDraw = !!(perms.tools && (perms.draw || perms.shapes || perms.text || perms.move || perms.upload || perms.erase));
 
-  const flash = (m) => { setNotice(m); setTimeout(() => setNotice(""), 3500); };
+  const flash = (m, type = "info") => ui.toast(m, type);
   const send = (m) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify(m));
   const refreshMembers = () => api("/rooms/" + roomId).then((r) => { if (r.pending) return; setRoomInfo((x) => ({ ...x, ...r.room })); setMembers(r.members || []); }).catch(() => {});
 
@@ -134,8 +134,8 @@ export default function Room({ roomId, user }) {
           if (!followRef.current) return;
           setPageId(m.page);
           setTimeout(() => api_.updateScene({ appState: { scrollX: m.scrollX, scrollY: m.scrollY, zoom: { value: m.zoom } } }), 50);
-        } else if (m.t === "denied") { flash(t.denied);
-        } else if (m.t === "error") { flash(t.errors[m.error] || m.error);
+        } else if (m.t === "denied") { flash(t.denied, "error");
+        } else if (m.t === "error") { flash(t.errors[m.error] || m.error, "error");
         } else if (m.t === "ended") { setEnded(true); }
       };
     };
@@ -176,11 +176,11 @@ export default function Room({ roomId, user }) {
         const mp = scenes.current.get(pid) || new Map(); mp.set(el.id, el); scenes.current.set(pid, mp); sent.current.set(el.id, el.version);
         send({ t: "scene", page: pid, elements: [el] });
       });
-    } catch (e) { flash(e.message === "pdf_big" ? t.pdfBig : t.err); }
+    } catch (e) { flash(e.message === "pdf_big" ? t.pdfBig : t.err, "error"); }
     setBusy(false);
   }
   async function addLatex() {
-    const tex = prompt(t.latexPrompt); if (!tex) return;
+    const tex = await ui.prompt(t.latexPrompt, ""); if (!tex) return;
     try {
       const { dataURL, width, height } = await latexToSvg(tex);
       const fileId = "tex" + Math.random().toString(36).slice(2, 12);
@@ -189,7 +189,7 @@ export default function Room({ roomId, user }) {
       const x = (-st.scrollX + st.width / 2) / st.zoom.value - width / 2, y = (-st.scrollY + st.height / 2) / st.zoom.value - height / 2;
       const [el] = convertToExcalidrawElements([{ type: "image", fileId, x, y, width, height }]);
       api_.updateScene({ elements: [...api_.getSceneElementsIncludingDeleted(), el], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
-    } catch { flash(t.latexBad); }
+    } catch { flash(t.latexBad, "error"); }
   }
   async function exportPng() {
     const blob = await exportToBlob({ elements: api_.getSceneElements(), appState: { ...api_.getAppState(), exportBackground: true }, files: api_.getFiles(), mimeType: "image/png" });
@@ -200,8 +200,8 @@ export default function Room({ roomId, user }) {
     const list = pages.map((p) => ({ elements: [...(scenes.current.get(p.id)?.values() || [])] }));
     await exportPagesPdf(list, exportToBlob, api_.getFiles(), roomInfo?.name); setBusy(false);
   }
-  async function copyInvite() { await navigator.clipboard?.writeText(`${location.origin}/join/${roomInfo.inviteToken}`); flash(t.copied); }
-  const patchMember = (uid, body) => api(`/rooms/${roomId}/members/${uid}`, { method: "PATCH", body }).then(refreshMembers).catch((e) => flash(t.errors[e.code] || t.err));
+  async function copyInvite() { await navigator.clipboard?.writeText(`${location.origin}/join/${roomInfo.inviteToken}`); flash(t.copied, "success"); }
+  const patchMember = (uid, body) => api(`/rooms/${roomId}/members/${uid}`, { method: "PATCH", body }).then(refreshMembers).catch((e) => flash(t.errors[e.code] || t.err, "error"));
   const patchRoom = (body) => api("/rooms/" + roomId, { method: "PATCH", body }).then((r) => setRoomInfo((x) => ({ ...x, ...r.room })));
   const bulk = (v) => members.filter((m) => !["owner", "host", "cohost"].includes(m.role) && !m.pending && m.role !== "viewer").forEach((m) => patchMember(m.user_id, { perms: { tools: v } }));
   const submitChat = (e) => { e.preventDefault(); if (chatText.trim()) { send({ t: "chat", text: chatText }); setChatText(""); } };
@@ -231,7 +231,6 @@ export default function Room({ roomId, user }) {
         <button onClick={() => setSide(!side)}>👥 {peers.length}</button>
       </div>
       {!canDraw && <div className="banner">{t.viewOnly}</div>}
-      {notice && <div className="banner">{notice}</div>}
       <div className="main">
         <div className="board" dir="ltr" onKeyDownCapture={(e) => { if (e.key === "?" || (e.key === "/" && (e.ctrlKey || e.metaKey))) { e.stopPropagation(); e.preventDefault(); } }}>
           <Excalidraw excalidrawAPI={setApi} onChange={onChange} onPointerUpdate={onPointer} onScrollChange={onScroll} viewModeEnabled={!canDraw} langCode={document.documentElement.lang === "ar" ? "ar-SA" : "en"} isCollaborating UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false } }}>
@@ -272,11 +271,11 @@ export default function Room({ roomId, user }) {
         {perms.pages && <>
           <button onClick={() => send({ t: "page-add" })}>＋ {t.addPage}</button>
           <button onClick={() => send({ t: "page-duplicate", page: pageId })}>{t.dupPage}</button>
-          <button onClick={() => { const n = prompt(t.renPage, pages.find((p) => p.id === pageId)?.name); if (n) send({ t: "page-rename", page: pageId, name: n }); }}>{t.renPage}</button>
+          <button onClick={async () => { const n = await ui.prompt(t.renPage, pages.find((p) => p.id === pageId)?.name); if (n) send({ t: "page-rename", page: pageId, name: n }); }}>{t.renPage}</button>
           <button onClick={() => send({ t: "page-move", page: pageId, dir: -1 })}>◀</button>
           <button onClick={() => send({ t: "page-move", page: pageId, dir: 1 })}>▶</button>
-          <button className="danger" onClick={() => { if (confirm(t.confirmClear)) send({ t: "clear", page: pageId }); }}>{t.clearPage}</button>
-          <button className="danger" onClick={() => { if (confirm(t.confirmDel)) send({ t: "page-delete", page: pageId }); }}>{t.delPage}</button>
+          <button className="danger" onClick={async () => { if (await ui.confirm(t.confirmClear, { danger: true })) send({ t: "clear", page: pageId }); }}>{t.clearPage}</button>
+          <button className="danger" onClick={async () => { if (await ui.confirm(t.confirmDel, { danger: true, okText: t.delYes })) send({ t: "page-delete", page: pageId }); }}>{t.delPage}</button>
         </>}
       </div>
     </div>
