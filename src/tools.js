@@ -28,18 +28,24 @@ async function mathjax() {
   })();
   return mjPromise;
 }
-// LaTeX -> SVG data URL with pixel size.
-export async function latexToSvg(tex) {
+
+// LaTeX -> SVG data URL with pixel size and customizable ink color & scale.
+export async function latexToSvg(tex, { color = "#0f172a", scale = 1 } = {}) {
   const MJ = await mathjax();
   const node = MJ.tex2svg(tex, { display: true });
   if (node.querySelector("[data-mjx-error], merror")) throw new Error("latex_bad");
   const svg = node.querySelector("svg");
-  const ex = (a) => parseFloat(svg.getAttribute(a)) * 9;
-  const w = ex("width"), h = ex("height");
-  svg.setAttribute("width", w); svg.setAttribute("height", h);
+  const ex = (a) => parseFloat(svg.getAttribute(a)) * 9 * scale;
+  const w = Math.max(16, ex("width")), h = Math.max(16, ex("height"));
+  svg.setAttribute("width", w);
+  svg.setAttribute("height", h);
   svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  const xml = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, "#1e1e1e");
-  return { dataURL: "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(xml))), width: w, height: h };
+  const xml = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, color);
+  return {
+    dataURL: "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(xml))),
+    width: w,
+    height: h,
+  };
 }
 
 const blobToDataURL = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });

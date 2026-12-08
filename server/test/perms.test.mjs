@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import http from "node:http";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { createApp } from "../app.mjs";
@@ -24,14 +25,18 @@ const denies = (c) => c.msgs.filter((m) => m.t === "denied").map((m) => m.what);
 before(async () => { app = createApp({ dbPath: ":memory:", log: { log() {} }, env: TEST_ENV }); port = await app.listen(0); base = `http://localhost:${port}`; });
 after(() => app.close());
 
-async function setup(name) {
-  const host = await signup(name + "H"), a = await signup(name + "A"), b = await signup(name + "B");
+async function setup(name, grantTools = true) {
+  const host = await signup(name + "H"), a = await approvedSignup(base, name + "A", "password123", "student"), b = await approvedSignup(base, name + "B", "password123", "student");
   const room = (await api("/api/rooms", { method: "POST", token: host.token, body: { name } })).body.room;
   for (const u of [a, b]) await api("/api/join/" + room.inviteToken, { method: "POST", token: u.token, body: {} });
+  const patch = (u, body) => api(`/api/rooms/${room.id}/members/${u.user.id}`, { method: "PATCH", token: host.token, body });
+  if (grantTools) {
+    await patch(a, { perms: { tools: true } });
+    await patch(b, { perms: { tools: true } });
+  }
   const H = await connect(room.id, host.token), A = await connect(room.id, a.token), B = await connect(room.id, b.token);
   const page = (await A.waitFor((m) => m.t === "init")).pages[0].id;
   await B.waitFor((m) => m.t === "init"); await H.waitFor((m) => m.t === "init");
-  const patch = (u, body) => api(`/api/rooms/${room.id}/members/${u.user.id}`, { method: "PATCH", token: host.token, body });
   return { host, a, b, room, H, A, B, page, patch };
 }
 
@@ -99,6 +104,27 @@ test("waiting room: pending member cannot connect until host admits", async () =
   assert.equal((await api(`/api/rooms/${room.id}/members/${g.user.id}`, { method: "PATCH", token: g.token, body: { admit: true } })).status, 403);
   await api(`/api/rooms/${room.id}/members/${g.user.id}`, { method: "PATCH", token: host.token, body: { admit: true } });
   const c2 = await connect(room.id, g.token); await c2.waitFor((m) => m.t === "init");
+  c2.ws.close();
+});
+
+test("waiting room: already-enrolled student must also wait when host turns waiting room ON", async () => {
+  const host = await signup("wr2H");
+  const stu = await approvedSignup(base, "wr2S", "password123", "student");
+  const room = (await api("/api/rooms", { method: "POST", token: host.token, body: { name: "wr2" } })).body.room;
+  // Student joins while waiting room is OFF
+  assert.equal((await api("/api/join/" + room.inviteToken, { method: "POST", token: stu.token, body: {} })).status, 200);
+  // Teacher turns waiting room ON later
+  assert.equal((await api("/api/rooms/" + room.id, { method: "PATCH", token: host.token, body: { waiting: true } })).status, 200);
+  // Enrolled student trying to open room is placed in waiting queue
+  assert.equal((await api("/api/rooms/" + room.id, { token: stu.token })).body.pending, true);
+  const ws1 = await connect(room.id, stu.token); await ws1.waitFor((m) => m.t === "error" && m.error === "pending");
+  // Appears in teacher overview pending queue
+  const ov = (await api("/api/teacher/overview", { token: host.token })).body;
+  assert.equal(ov.rooms.find((x) => x.id === room.id).pendingCount, 1);
+  // Teacher admits -> student enters live whiteboard
+  assert.equal((await api(`/api/rooms/${room.id}/members/${stu.user.id}`, { method: "PATCH", token: host.token, body: { admit: true } })).status, 200);
+  const ws2 = await connect(room.id, stu.token); await ws2.waitFor((m) => m.t === "init");
+  ws2.ws.close();
 });
 
 import { createApp as mk } from "../app.mjs";
@@ -115,9 +141,11 @@ test("rtc: not configured -> honest 503; configured -> token grants follow serve
   const room = (await call("/api/rooms", h.token, "POST", { name: "rtc" })).body.room;
   await call("/api/join/" + room.inviteToken, p.token, "POST", {});
   const src = async (u) => { const r = await call(`/api/rooms/${room.id}/rtc-token`, u.token, "POST"); return r.status === 200 ? jwtClaims(r.body.token).video.canPublishSources : r.status; };
-  assert.deepEqual((await src(p)).sort(), ["camera", "microphone"]);           // participant default: mic+camera, no screen
-  assert.equal((await src(h)).length, 4);                                      // host: everything
-  assert.equal(await src(out), 404);                                           // outsiders get no token
+  assert.deepEqual((await src(p)).sort(), []);                                  // student default: view-only, no mic/camera/screen
+  assert.equal((await src(h)).length, 4);                                       // teacher: everything
+  assert.equal(await src(out), 404);                                            // outsiders get no token
+  await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: true, camera: true } });
+  assert.deepEqual((await src(p)).sort(), ["camera", "microphone"]);            // teacher granted mic+camera
   await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: false } });
   assert.deepEqual(await src(p), ["camera"]);
   await call(`/api/rooms/${room.id}`, h.token, "PATCH", { micLock: true });     // block all mics
@@ -139,4 +167,128 @@ test("rtc: audio-only by default, even for hosts", async () => {
   assert.deepEqual(jwtClaims(tok).video.canPublishSources, ["microphone"]);
   assert.equal((await fetch(b + "/api/rtc").then((r) => r.json())).video, false);
   await a.close();
+});
+
+test("rtc: cloudflare SFU session, server-side permission checks, remote subscribe, and host force-close", async () => {
+  const cfLog = [];
+  let sidSeq = 0;
+  const cfMock = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => { raw += c; });
+    req.on("end", () => {
+      const body = raw ? JSON.parse(raw) : {};
+      cfLog.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url.endsWith("/sessions/new")) return res.end(JSON.stringify({ sessionId: `cf-sess-${++sidSeq}` }));
+      if (req.url.endsWith("/tracks/new")) {
+        const hasRemote = body.tracks?.some((t) => t.location === "remote");
+        return res.end(JSON.stringify({
+          sessionDescription: { type: hasRemote ? "offer" : "answer", sdp: "v=0\r\n" },
+          requiresImmediateRenegotiation: !!hasRemote,
+          tracks: (body.tracks || []).map((t, i) => ({
+            location: t.location,
+            trackName: t.trackName,
+            mid: t.mid ?? String(i + 10),
+            errorCode: null,
+          })),
+        }));
+      }
+      if (req.url.endsWith("/renegotiate") || req.url.endsWith("/tracks/close")) {
+        return res.end(JSON.stringify({ errorCode: null, tracks: body.tracks || [] }));
+      }
+      res.end(JSON.stringify({}));
+    });
+  });
+  await new Promise((r) => cfMock.listen(0, "127.0.0.1", r));
+  const cfPort = cfMock.address().port;
+
+  const a = mk({
+    dbPath: ":memory:",
+    log: { log() {} },
+    env: {
+      ...TEST_ENV,
+      CLOUDFLARE_SFU_APP_ID: "cf-app-1",
+      CLOUDFLARE_SFU_APP_SECRET: "cf-secret-1",
+      CLOUDFLARE_SFU_BASE: `http://127.0.0.1:${cfPort}/v1`,
+    },
+  });
+  const port0 = await a.listen(0), b = `http://localhost:${port0}`;
+  const call = async (path, token, method = "GET", body) => {
+    const r = await fetch(b + path, {
+      method,
+      headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  try {
+    const rtcCfg = await call("/api/rtc");
+    assert.equal(rtcCfg.body.configured, true);
+    assert.equal(rtcCfg.body.provider, "cloudflare");
+    assert.equal(rtcCfg.body.video, false);
+
+    const h = await approvedSignup(b, "cfh"), p = await approvedSignup(b, "cfp");
+    const room = (await call("/api/rooms", h.token, "POST", { name: "cf-room" })).body.room;
+    await call("/api/join/" + room.inviteToken, p.token, "POST", {});
+
+    const wsH = await new Promise((res, rej) => {
+      const ws = new WebSocket(`ws://localhost:${port0}/ws?room=${room.id}&token=${h.token}`);
+      const msgs = [];
+      ws.on("message", (d) => msgs.push(JSON.parse(d)));
+      ws.on("open", () => res({ ws, msgs, send: (m) => ws.send(JSON.stringify(m)) }));
+      ws.on("error", rej);
+    });
+
+    const sh = await call(`/api/rooms/${room.id}/cf/session`, h.token, "POST");
+    const sp = await call(`/api/rooms/${room.id}/cf/session`, p.token, "POST");
+    assert.equal(sh.status, 200);
+    assert.equal(sp.status, 200);
+    assert.equal(sh.body.iceServers[0].urls, "stun:stun.cloudflare.com:3478");
+    assert.equal(sp.body.peers.length, 2);
+
+    // Student without mic permission cannot publish audio
+    const denied = await call(`/api/rooms/${room.id}/cf/tracks/new`, p.token, "POST", {
+      sessionId: sp.body.sessionId,
+      sessionDescription: { type: "offer", sdp: "v=0\r\n" },
+      tracks: [{ location: "local", kind: "mic", trackName: "mic-1", mid: "0" }],
+    });
+    assert.equal(denied.status, 403);
+
+    // Grant mic to student, then publish
+    await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: true } });
+    const pub = await call(`/api/rooms/${room.id}/cf/tracks/new`, p.token, "POST", {
+      sessionId: sp.body.sessionId,
+      sessionDescription: { type: "offer", sdp: "v=0\r\n" },
+      tracks: [{ location: "local", kind: "mic", trackName: "mic-1", mid: "0" }],
+    });
+    assert.equal(pub.status, 200);
+    assert.equal(pub.body.sessionDescription.type, "answer");
+
+    // Teacher subscribes remotely + renegotiates
+    const sub = await call(`/api/rooms/${room.id}/cf/tracks/new`, h.token, "POST", {
+      sessionId: sh.body.sessionId,
+      tracks: [{ location: "remote", sessionId: sp.body.sessionId, trackName: "mic-1" }],
+    });
+    assert.equal(sub.status, 200);
+    assert.equal(sub.body.requiresImmediateRenegotiation, true);
+    const ren = await call(`/api/rooms/${room.id}/cf/renegotiate`, h.token, "PUT", {
+      sessionId: sh.body.sessionId,
+      sessionDescription: { type: "answer", sdp: "v=0\r\n" },
+    });
+    assert.equal(ren.status, 200);
+
+    // Revoking student mic triggers server-side force-close on Cloudflare SFU
+    await call(`/api/rooms/${room.id}/members/${p.user.id}`, h.token, "PATCH", { perms: { mic: false } });
+    await sleep(40);
+    const closeCall = cfLog.find((c) => c.method === "PUT" && c.url.endsWith(`/sessions/${sp.body.sessionId}/tracks/close`));
+    assert.ok(closeCall);
+    assert.equal(closeCall.auth, "Bearer cf-secret-1");
+    assert.equal(closeCall.body.force, true);
+    assert.deepEqual(closeCall.body.tracks, [{ mid: "0" }]);
+
+    wsH.ws.close();
+  } finally {
+    await a.close();
+    await new Promise((r) => cfMock.close(r));
+  }
 });

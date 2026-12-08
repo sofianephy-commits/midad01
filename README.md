@@ -1,5 +1,5 @@
 # Midad (مداد)
-Free, self-hosted collaborative classroom whiteboard. No Lovable, no Supabase, no paid services.
+Free, self-hosted collaborative classroom whiteboard.
 Stack: Node 22 (built-in SQLite) + `ws` server, React + Excalidraw (MIT) client.
 
     npm install && npm run build && npm start     # http://localhost:8787

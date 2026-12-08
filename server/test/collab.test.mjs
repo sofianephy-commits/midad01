@@ -27,39 +27,40 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 before(async () => { app = createApp({ dbPath: ":memory:", log: { log() {} }, env: TEST_ENV }); port = await app.listen(0); base = `http://localhost:${port}`; });
 after(() => app.close());
 
-test("sync, viewer blocked, role revoke applies live, persistence", async () => {
-  const host = await signup("host"), a = await signup("alice"), v = await signup("vera");
+test("sync, student view-only by default, live perm grant/revoke, persistence", async () => {
+  const host = await signup("host"), a = await approvedSignup(base, "alice", "password123", "student"), v = await approvedSignup(base, "vera", "password123", "student");
   const room = (await api("/api/rooms", { method: "POST", token: host.token, body: { name: "Physics" } })).body.room;
   for (const u of [a, v]) assert.equal((await api("/api/join/" + room.inviteToken, { method: "POST", token: u.token, body: {} })).status, 200);
-  assert.equal((await api(`/api/rooms/${room.id}/members/${v.user.id}`, { method: "PATCH", token: host.token, body: { role: "viewer" } })).status, 200);
+  // Teacher grants drawing tools to alice, while vera stays in default view-only mode
+  assert.equal((await api(`/api/rooms/${room.id}/members/${a.user.id}`, { method: "PATCH", token: host.token, body: { perms: { tools: true } } })).status, 200);
 
   const H = await connect(room.id, host.token), A = await connect(room.id, a.token), V = await connect(room.id, v.token);
   const init = await A.waitFor((m) => m.t === "init"); const page = init.pages[0].id;
-  // 1. drawing syncs host -> alice and -> viewer
+  // 1. drawing syncs host -> alice and -> vera
   H.ws.send(JSON.stringify({ t: "scene", page, elements: [el("r1")] }));
   await A.waitFor((m) => m.t === "scene" && m.elements[0].id === "r1");
   await V.waitFor((m) => m.t === "scene" && m.elements[0].id === "r1");
-  // 2. viewer cannot draw, even with a hand-crafted message
+  // 2. default student (vera) cannot draw, even with a hand-crafted message
   V.ws.send(JSON.stringify({ t: "scene", page, elements: [el("evil")] }));
   await V.waitFor((m) => m.t === "denied");
   await sleep(200);
   assert.ok(!A.msgs.some((m) => m.t === "scene" && m.elements.some((e) => e.id === "evil")));
-  // viewer cannot add pages or upload either
+  // default student cannot add pages or upload either
   V.ws.send(JSON.stringify({ t: "page-add" })); V.ws.send(JSON.stringify({ t: "file", id: "f", mime: "image/png", data: "AAAA" }));
   await sleep(200); assert.equal(V.msgs.filter((m) => m.t === "denied").length, 3);
-  // 3. participant can draw but not manage pages
+  // 3. permitted student (alice) can draw but not manage pages
   A.ws.send(JSON.stringify({ t: "scene", page, elements: [el("a1")] }));
   await H.waitFor((m) => m.t === "scene" && m.elements[0].id === "a1");
   A.ws.send(JSON.stringify({ t: "page-add" })); await A.waitFor((m) => m.t === "denied");
   // 4. host adds page, everyone sees it
   H.ws.send(JSON.stringify({ t: "page-add", name: "P2" }));
   await V.waitFor((m) => m.t === "pages" && m.pages.length === 2);
-  // 5. participant cannot promote self or others
-  assert.equal((await api(`/api/rooms/${room.id}/members/${a.user.id}`, { method: "PATCH", token: a.token, body: { role: "host" } })).status, 403);
-  assert.equal((await api(`/api/rooms/${room.id}/members/${v.user.id}`, { method: "PATCH", token: a.token, body: { role: "participant" } })).status, 403);
+  // 5. student cannot change permissions of self or others
+  assert.equal((await api(`/api/rooms/${room.id}/members/${a.user.id}`, { method: "PATCH", token: a.token, body: { perms: { pages: true } } })).status, 403);
+  assert.equal((await api(`/api/rooms/${room.id}/members/${v.user.id}`, { method: "PATCH", token: a.token, body: { perms: { tools: true } } })).status, 403);
   // 6. revoke alice's draw right live: next message is rejected
-  await api(`/api/rooms/${room.id}/members/${a.user.id}`, { method: "PATCH", token: host.token, body: { role: "viewer" } });
-  await A.waitFor((m) => m.t === "role" && m.role === "viewer");
+  await api(`/api/rooms/${room.id}/members/${a.user.id}`, { method: "PATCH", token: host.token, body: { perms: { tools: false } } });
+  await A.waitFor((m) => m.t === "role" && m.perms.tools === false);
   A.ws.send(JSON.stringify({ t: "scene", page, elements: [el("a2")] }));
   await A.waitFor((m) => m.t === "denied");
   // 7. persistence after everyone leaves
