@@ -141,7 +141,7 @@ function Auth({ onAuth, inviteToken }) {
       else if (x.code === "bad_passcode") setFe({ passcode: m });
       else if (x.code === "account_in_use" || x.code === "pending_approval" || x.code === "room_locked" || x.code === "trial_student_limit" || x.code === "invalid_invite") {
         setNotice("");
-        setFe({ form: m });
+        setFe({ form: x.code === "pending_approval" && inviteToken && t.errors.pending_approval_invite ? t.errors.pending_approval_invite : m });
       }
     } finally {
       setBusy(false);
@@ -172,7 +172,7 @@ function Auth({ onAuth, inviteToken }) {
             <div>
               <h2>{mode === "login" ? t.login : t.signup}</h2>
               <p className="auth-card-sub">
-                {mode === "login" ? t.authSubtitleLogin : t.authSubtitleSignup}
+                {mode === "login" ? t.authSubtitleLogin : inviteToken ? t.authSubtitleSignupInvite : t.authSubtitleSignup}
               </p>
             </div>
 
