@@ -66,7 +66,7 @@ function LangBtn() {
 function Auth({ onAuth, inviteToken }) {
   const { t } = useT();
   const ui = useUI();
-  const [mode, setMode] = useState("login");
+  const [mode, setMode] = useState(inviteToken ? "signup" : "login");
   const [f, setF] = useState({ password: "", name: "", passcode: "" });
   const [fe, setFe] = useState({});
   const [busy, setBusy] = useState(false);
