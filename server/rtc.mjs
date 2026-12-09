@@ -39,6 +39,16 @@ export function createRtc(env = process.env) {
   let onPeersChanged = null;
   const emitPeers = (roomId) => { if (onPeersChanged) onPeersChanged(roomId, cfPeers(roomId)); };
 
+  // Cloudflare reaps idle sessions (HTTP 410): forget the dead peer locally so
+  // the directory stops advertising it, and tell the room.
+  const dropPeer = (roomId, userId) => {
+    const m = cfRooms.get(roomId);
+    if (!m || !m.has(userId)) return;
+    m.delete(userId);
+    if (!m.size) cfRooms.delete(roomId);
+    emitPeers(roomId);
+  };
+
   const roomMap = (roomId, create = false) => {
     let m = cfRooms.get(roomId);
     if (!m && create) { m = new Map(); cfRooms.set(roomId, m); }
@@ -180,7 +190,13 @@ export function createRtc(env = process.env) {
         ...(sd ? { sessionDescription: sd } : {}),
         tracks: cleanTracks,
       };
-      const res = await cfCall("POST", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/tracks/new`, body);
+      let res;
+      try {
+        res = await cfCall("POST", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/tracks/new`, body);
+      } catch (e) {
+        if (e.status === 410) dropPeer(roomId, userId);
+        throw e;
+      }
       let changed = false;
       const resTracks = Array.isArray(res.tracks) ? res.tracks : [];
       for (let i = 0; i < localKinds.length; i++) {
@@ -204,9 +220,14 @@ export function createRtc(env = process.env) {
       if (!peer || !payload || payload.sessionId !== peer.sessionId) {
         const err = new Error("session_not_found"); err.status = 404; throw err;
       }
-      return cfCall("PUT", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/renegotiate`, {
-        sessionDescription: { type: String(payload.sessionDescription?.type || "answer"), sdp: String(payload.sessionDescription?.sdp || "") },
-      });
+      try {
+        return await cfCall("PUT", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/renegotiate`, {
+          sessionDescription: { type: String(payload.sessionDescription?.type || "answer"), sdp: String(payload.sessionDescription?.sdp || "") },
+        });
+      } catch (e) {
+        if (e.status === 410) dropPeer(roomId, userId);
+        throw e;
+      }
     },
 
     async cfTracksClose(roomId, userId, payload) {
@@ -216,11 +237,17 @@ export function createRtc(env = process.env) {
         const err = new Error("session_not_found"); err.status = 404; throw err;
       }
       const tracks = (Array.isArray(payload.tracks) ? payload.tracks : []).map((t) => ({ mid: String(t.mid) }));
-      const res = await cfCall("PUT", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/tracks/close`, {
-        tracks,
-        force: payload.force !== false,
-        ...(payload.sessionDescription ? { sessionDescription: payload.sessionDescription } : {}),
-      });
+      let res;
+      try {
+        res = await cfCall("PUT", `/apps/${encodeURIComponent(cfAppId)}/sessions/${encodeURIComponent(peer.sessionId)}/tracks/close`, {
+          tracks,
+          force: payload.force !== false,
+          ...(payload.sessionDescription ? { sessionDescription: payload.sessionDescription } : {}),
+        });
+      } catch (e) {
+        if (e.status === 410) dropPeer(roomId, userId);
+        throw e;
+      }
       const mids = new Set(tracks.map((t) => t.mid));
       let changed = false;
       for (const [k, v] of Object.entries(peer.tracks)) {

@@ -253,23 +253,13 @@ export class CfRoom {
       try {
         await this._enqueue(async () => {
           if (!this.localParticipant._pubs.has(source)) return;
-          const tx = this.pc.addTransceiver(rawTrack, { direction: "sendonly" });
-          entry.tx = tx;
-          const offer = await this.pc.createOffer();
-          await this.pc.setLocalDescription(offer);
-          await waitIce(this.pc, 900);
-          const mid = String(tx.mid);
-          entry.mid = mid;
-          const resp = await api(`/rooms/${this.roomId}/cf/tracks/new`, {
-            method: "POST",
-            body: {
-              sessionId: this.sessionId,
-              sessionDescription: { type: this.pc.localDescription.type, sdp: this.pc.localDescription.sdp },
-              tracks: [{ location: "local", kind, trackName, mid }],
-            },
-          });
-          if (resp.sessionDescription) await this.pc.setRemoteDescription(resp.sessionDescription);
-          if (resp.requiresImmediateRenegotiation) await this._answerRenegotiate();
+          try {
+            await this._negotiatePublish(kind, entry);
+          } catch (e) {
+            if (!this._deadSession(e)) throw e;
+            console.warn("cf session expired during publish, rejoining", e);
+            await this._rejoin();
+          }
         });
       } catch (e) {
         this._cleanupLocal(kind);
@@ -289,6 +279,70 @@ export class CfRoom {
         }
       });
     }
+  }
+
+  _deadSession(e) {
+    return !!e && (e.status === 410 || e.message === "session_not_found");
+  }
+
+  // Negotiate publishing one local track on the CURRENT session/pc. Safe to
+  // re-run after a rejoin: entry.tx/mid are reset and the track is re-added.
+  async _negotiatePublish(kind, entry) {
+    const source = KIND_TO_SOURCE[kind];
+    if (this._closed || !this.pc || !this.sessionId) return;
+    if (!this.localParticipant._pubs.has(source)) return;
+    const tx = this.pc.addTransceiver(entry.rawTrack, { direction: "sendonly" });
+    entry.tx = tx;
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    await waitIce(this.pc, 900);
+    entry.mid = String(tx.mid);
+    const resp = await api(`/rooms/${this.roomId}/cf/tracks/new`, {
+      method: "POST",
+      body: {
+        sessionId: this.sessionId,
+        sessionDescription: { type: this.pc.localDescription.type, sdp: this.pc.localDescription.sdp },
+        tracks: [{ location: "local", kind, trackName: entry.trackName, mid: entry.mid }],
+      },
+    });
+    if (resp.sessionDescription) await this.pc.setRemoteDescription(resp.sessionDescription);
+    if (resp.requiresImmediateRenegotiation) await this._answerRenegotiate();
+  }
+
+  // Cloudflare reaps sessions that sit idle without an established
+  // PeerConnection (HTTP 410 on later calls). Drop the dead session, join a
+  // fresh one, and re-publish the local tracks that are still live so audio
+  // keeps working without a page refresh.
+  async _rejoin() {
+    if (this._closed) return;
+    if (this._rejoinP) return this._rejoinP;
+    this._rejoinP = (async () => {
+      try {
+        const entries = [];
+        for (const kind of ["mic", "cam", "scr"]) {
+          const entry = this.localParticipant._pubs.get(KIND_TO_SOURCE[kind]);
+          if (entry && entry.rawTrack && entry.rawTrack.readyState === "live") {
+            entry.tx = null;
+            entry.mid = null;
+            entries.push([kind, entry]);
+          }
+        }
+        try { this.pc?.close(); } catch {}
+        this.pc = null;
+        this.sessionId = null;
+        this._midMeta.clear();
+        this._remoteSubs.clear();
+        this._attemptedSubs.clear();
+        this.remoteParticipants.clear();
+        this._emit("reconnecting");
+        await this.connect();
+        for (const [kind, entry] of entries) await this._negotiatePublish(kind, entry);
+        this._emit("reconnected");
+      } finally {
+        this._rejoinP = null;
+      }
+    })();
+    return this._rejoinP;
   }
 
   _cleanupLocal(kind) {
@@ -399,47 +453,55 @@ export class CfRoom {
         await api(`/rooms/${this.roomId}/cf/tracks/close`, {
           method: "PUT",
           body: { sessionId: this.sessionId, tracks: midsToClose.map((mid) => ({ mid })), force: true },
-        }).catch(() => {});
+        }).catch((e) => { console.warn("cf tracks close failed", e); });
       });
     }
 
     if (toSubscribe.length) {
       this._enqueue(async () => {
-        const resp = await api(`/rooms/${this.roomId}/cf/tracks/new`, {
-          method: "POST",
-          body: {
-            sessionId: this.sessionId,
-            tracks: toSubscribe.map((x) => ({ location: "remote", sessionId: x.sessionId, trackName: x.trackName })),
-          },
-        });
-        const resTracks = Array.isArray(resp.tracks) ? resp.tracks : [];
-        for (let i = 0; i < toSubscribe.length; i++) {
-          const req = toSubscribe[i];
-          const rt = resTracks[i];
-          if (!rt || rt.errorCode || rt.mid === undefined) continue;
-          const mid = String(rt.mid);
-          this._midMeta.set(mid, req);
-          this._remoteSubs.set(req.subKey, { ...req, mid });
-        }
-        if (resp.requiresImmediateRenegotiation && resp.sessionDescription) {
-          await this.pc.setRemoteDescription(resp.sessionDescription);
-          // Catch transceivers whose track arrived synchronously during setRemoteDescription
-          for (const tx of this.pc.getTransceivers()) {
-            const mid = tx.mid != null ? String(tx.mid) : null;
-            const meta = mid ? this._midMeta.get(mid) : null;
-            const tr = tx.receiver?.track;
-            if (meta && tr) {
-              const rp = this.remoteParticipants.get(meta.userId);
-              const source = KIND_TO_SOURCE[meta.kind];
-              if (rp && source && !rp._pubs.has(source)) {
-                const wrapper = new CfTrackWrapper(tr);
-                rp._pubs.set(source, { source, track: wrapper, rawTrack: tr, isMuted: !!meta.muted, mid, trackName: meta.trackName });
-                rp.emit("trackSubscribed");
+        try {
+          const resp = await api(`/rooms/${this.roomId}/cf/tracks/new`, {
+            method: "POST",
+            body: {
+              sessionId: this.sessionId,
+              tracks: toSubscribe.map((x) => ({ location: "remote", sessionId: x.sessionId, trackName: x.trackName })),
+            },
+          });
+          const resTracks = Array.isArray(resp.tracks) ? resp.tracks : [];
+          for (let i = 0; i < toSubscribe.length; i++) {
+            const req = toSubscribe[i];
+            const rt = resTracks[i];
+            if (!rt || rt.errorCode || rt.mid === undefined) continue;
+            const mid = String(rt.mid);
+            this._midMeta.set(mid, req);
+            this._remoteSubs.set(req.subKey, { ...req, mid });
+          }
+          if (resp.requiresImmediateRenegotiation && resp.sessionDescription) {
+            await this.pc.setRemoteDescription(resp.sessionDescription);
+            // Catch transceivers whose track arrived synchronously during setRemoteDescription
+            for (const tx of this.pc.getTransceivers()) {
+              const mid = tx.mid != null ? String(tx.mid) : null;
+              const meta = mid ? this._midMeta.get(mid) : null;
+              const tr = tx.receiver?.track;
+              if (meta && tr) {
+                const rp = this.remoteParticipants.get(meta.userId);
+                const source = KIND_TO_SOURCE[meta.kind];
+                if (rp && source && !rp._pubs.has(source)) {
+                  const wrapper = new CfTrackWrapper(tr);
+                  rp._pubs.set(source, { source, track: wrapper, rawTrack: tr, isMuted: !!meta.muted, mid, trackName: meta.trackName });
+                  rp.emit("trackSubscribed");
+                }
               }
             }
+            await this._answerRenegotiate();
+            this._emit("trackSubscribed");
           }
-          await this._answerRenegotiate();
-          this._emit("trackSubscribed");
+        } catch (e) {
+          console.warn("cf pull failed", e);
+          for (const x of toSubscribe) this._attemptedSubs.delete(x.subKey);
+          if (this._deadSession(e) && !this._closed) {
+            try { await this._rejoin(); } catch (err) { console.warn("cf rejoin failed", err); }
+          }
         }
       }).catch(() => {});
     }
