@@ -66,7 +66,7 @@ import { useT } from "./i18n.jsx";
 import Av from "./Av.jsx";
 import { useUI } from "./ui.jsx";
 import { renderPdf, exportPagesPdf } from "./tools.js";
-import { smoothFreedrawPoints } from "./smooth.js";
+import { smoothFreedrawPoints, createSmoothingTracker } from "./smooth.js";
 import LatexModal from "./LatexModal.jsx";
 import RoomSettingsModal from "./RoomSettingsModal.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
@@ -157,7 +157,7 @@ export default function Room({ roomId, user }) {
   const scenes = useRef(new Map());
   const sent = useRef(new Map());
   const sentFiles = useRef(new Set());
-  const smoothed = useRef(new Set()); // freedraw ids already post-processed
+  const smoothTrack = useRef(createSmoothingTracker()); // local-session strokes only
   const cur = useRef(null);
   const applying = useRef(false);
   const roleRef = useRef(role);
@@ -581,31 +581,33 @@ export default function Room({ roomId, user }) {
     }
     lastSelCountRef.current = selCount;
     if (applying.current || !cur.current) return;
-    // Post-stroke smoothing: a committed freehand stroke (has lastCommittedPoint) gets its
-    // raw mouse points replaced once with smoothed ones; the re-entrant onChange broadcasts it.
+    // Post-stroke smoothing: only strokes drawn locally in this session (tracked while
+    // they are the active newElement). Stored or remote strokes are never rewritten, so
+    // loading a page with many old strokes triggers no updateScene cascade. The
+    // updateScene is deferred so it never nests inside this onChange dispatch.
     if (api_) {
-      for (const e of elements) {
-        if (e.type === "freedraw" && e.lastCommittedPoint && Array.isArray(e.points) && e.points.length >= 6 && !smoothed.current.has(e.id)) {
-          smoothed.current.add(e.id);
+      const done = smoothTrack.current.collect(elements, appState);
+      if (done.length) {
+        const repl = new Map();
+        for (const e of done) {
           const hasPr = Array.isArray(e.pressures) && e.pressures.length === e.points.length;
           const input = hasPr ? e.points.map((p, i) => [p[0], p[1], e.pressures[i]]) : e.points;
           const out = smoothFreedrawPoints(input);
           if (out !== input) {
-            const upd = elements.map((el) =>
-              el.id === e.id
-                ? {
-                    ...el,
-                    points: out.map((p) => [p[0], p[1]]),
-                    ...(hasPr ? { pressures: out.map((p) => p[2]) } : {}),
-                    version: el.version + 1,
-                    versionNonce: Math.floor(Math.random() * 2 ** 31),
-                    updated: Date.now(),
-                  }
-                : el
-            );
-            api_.updateScene({ elements: upd, captureUpdate: CaptureUpdateAction.NEVER });
-            return;
+            repl.set(e.id, {
+              ...e,
+              points: out.map((p) => [p[0], p[1]]),
+              ...(hasPr ? { pressures: out.map((p) => p[2]) } : {}),
+              version: e.version + 1,
+              versionNonce: Math.floor(Math.random() * 2 ** 31),
+              updated: Date.now(),
+            });
           }
+        }
+        if (repl.size) {
+          const upd = elements.map((el) => repl.get(el.id) || el);
+          setTimeout(() => api_.updateScene({ elements: upd, captureUpdate: CaptureUpdateAction.NEVER }), 0);
+          return;
         }
       }
     }

@@ -60,3 +60,31 @@ export function smoothFreedrawPoints(points, { epsilon = 0.8, cornerDot = 0.3, m
   if (kept.length < minPoints) kept = points.map((p) => [...p]);
   return laplacianPass(kept, cornerDot);
 }
+
+// Tracks which freedraw strokes were drawn locally in this session, so only
+// those get post-processed on completion. A stroke is "local" only while it is
+// the canvas's active newElement; strokes loaded from storage or received from
+// peers never qualify, so they are never rewritten or re-broadcast.
+export function createSmoothingTracker(minPoints = 6) {
+  const drawn = new Set();
+  return {
+    // Inspect one onChange pass; returns the local strokes that just completed
+    // (each returned at most once).
+    collect(elements, appState) {
+      const done = [];
+      const activeId = appState?.newElement?.id;
+      for (const e of elements || []) {
+        if (!e || e.type !== "freedraw" || !Array.isArray(e.points)) continue;
+        if (e.lastCommittedPoint == null) {
+          if (activeId && e.id === activeId) drawn.add(e.id);
+          continue;
+        }
+        if (drawn.has(e.id)) {
+          drawn.delete(e.id);
+          if (e.points.length >= minPoints) done.push(e);
+        }
+      }
+      return done;
+    },
+  };
+}

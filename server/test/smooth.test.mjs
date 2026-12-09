@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { smoothFreedrawPoints, rdpKeep, laplacianPass } from "../../src/smooth.js";
+import { smoothFreedrawPoints, rdpKeep, laplacianPass, createSmoothingTracker } from "../../src/smooth.js";
 
 test("short strokes are left untouched", () => {
   const pts = [[0, 0], [3, 4], [6, 1]];
@@ -48,4 +48,47 @@ test("rdpKeep always keeps endpoints; laplacianPass keeps endpoints fixed", () =
   const out = laplacianPass(pts);
   assert.deepEqual(out[0], pts[0]);
   assert.deepEqual(out[out.length - 1], pts[pts.length - 1]);
+});
+
+// A freedraw as it appears in onChange: minimal shape with points.
+const fd = (id, n, committed) => ({
+  id,
+  type: "freedraw",
+  points: Array.from({ length: n }, (_, i) => [i * 2, (i % 3) * 1.5]),
+  lastCommittedPoint: committed ? [0, 0] : null,
+});
+
+test("tracker: loading >50 stored strokes yields nothing to smooth (no updateScene cascade)", () => {
+  const tr = createSmoothingTracker();
+  const stored = Array.from({ length: 93 }, (_, i) => fd("old" + i, 40, true));
+  // repeated onChange passes (as Excalidraw fires them after scene load) must
+  // never report a stored stroke: no rewrite, no rebroadcast, no render loop.
+  for (let pass = 0; pass < 5; pass++) {
+    assert.deepEqual(tr.collect(stored, { newElement: null }), []);
+  }
+});
+
+test("tracker: a locally drawn stroke is smoothed once, then never again", () => {
+  const tr = createSmoothingTracker();
+  const inProgress = fd("mine", 3, false);
+  // while drawing, the stroke is the canvas's active newElement
+  assert.deepEqual(tr.collect([inProgress], { newElement: { id: "mine" } }), []);
+  const committed = fd("mine", 40, true);
+  assert.deepEqual(tr.collect([committed], { newElement: null }), [committed]);
+  assert.deepEqual(tr.collect([committed], { newElement: null }), []);
+});
+
+test("tracker: a peer's stroke is never smoothed, even when seen in progress", () => {
+  const tr = createSmoothingTracker();
+  const remoteLive = fd("peer1", 3, false);
+  // remote in-progress stroke: not our newElement, so it must not be tracked
+  assert.deepEqual(tr.collect([remoteLive], { newElement: null }), []);
+  const remoteDone = fd("peer1", 40, true);
+  assert.deepEqual(tr.collect([remoteDone], { newElement: null }), []);
+});
+
+test("tracker: short local strokes complete without smoothing", () => {
+  const tr = createSmoothingTracker();
+  assert.deepEqual(tr.collect([fd("s", 2, false)], { newElement: { id: "s" } }), []);
+  assert.deepEqual(tr.collect([fd("s", 4, true)], { newElement: null }), []);
 });
