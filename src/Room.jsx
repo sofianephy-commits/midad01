@@ -66,7 +66,7 @@ import { useT } from "./i18n.jsx";
 import Av from "./Av.jsx";
 import { useUI } from "./ui.jsx";
 import { renderPdf, exportPagesPdf } from "./tools.js";
-import { smoothFreedrawPoints, createSmoothingTracker } from "./smooth.js";
+import { createPointStabilizer, createStrokeTracker } from "./pen.js";
 import LatexModal from "./LatexModal.jsx";
 import RoomSettingsModal from "./RoomSettingsModal.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
@@ -157,7 +157,7 @@ export default function Room({ roomId, user }) {
   const scenes = useRef(new Map());
   const sent = useRef(new Map());
   const sentFiles = useRef(new Set());
-  const smoothTrack = useRef(createSmoothingTracker()); // local-session strokes only
+  const strokeTrack = useRef(createStrokeTracker()); // local-session strokes only
   const cur = useRef(null);
   const applying = useRef(false);
   const roleRef = useRef(role);
@@ -549,6 +549,77 @@ export default function Room({ roomId, user }) {
     if (gridOn && api_) syncGridOverlay(api_.getAppState());
   }, [gridOn, api_, syncGridOverlay]);
 
+  // Live pen stabilization (one-euro filter): intercept pointermove in the
+  // capture phase while a freedraw stroke is in progress, replace its
+  // coordinates with stabilized ones, and re-dispatch so Excalidraw records
+  // smooth points from the start. The stroke never changes after pen lift.
+  // pointerId, pressure and tilt are preserved, so real pen/stylus pressure
+  // still reaches Excalidraw untouched. Only freedraw moves are replaced;
+  // every other tool and event passes through.
+  useEffect(() => {
+    const stab = createPointStabilizer();
+    let drawing = false;
+    const onDown = (e) => {
+      if (e.__stab || !e.isPrimary || e.button !== 0) return;
+      if (lastToolRef.current !== "freedraw") return;
+      if (!e.target || !e.target.closest || !e.target.closest(".excalidraw")) return;
+      drawing = true;
+      stab.start(e.clientX, e.clientY, e.timeStamp || performance.now());
+    };
+    const onMove = (e) => {
+      if (e.__stab) return;
+      if (!drawing) return;
+      if (lastToolRef.current !== "freedraw" || !e.buttons) {
+        drawing = false;
+        stab.stop();
+        return;
+      }
+      e.stopPropagation();
+      e.preventDefault();
+      const [nx, ny] = stab.filter(e.clientX, e.clientY, e.timeStamp || performance.now());
+      const ne = new PointerEvent("pointermove", {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        isPrimary: e.isPrimary,
+        button: e.button,
+        buttons: e.buttons,
+        clientX: nx,
+        clientY: ny,
+        screenX: e.screenX,
+        screenY: e.screenY,
+        pressure: e.pressure,
+        tangentialPressure: e.tangentialPressure,
+        tiltX: e.tiltX,
+        tiltY: e.tiltY,
+        twist: e.twist,
+        width: e.width,
+        height: e.height,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: e.view,
+      });
+      ne.__stab = true;
+      e.target.dispatchEvent(ne);
+    };
+    const onUp = (e) => {
+      if (e.__stab) return;
+      if (!drawing) return;
+      drawing = false;
+      stab.stop();
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+    };
+  }, []);
+
   const onChange = (elements, appState, files) => {
     syncRotHandle(elements, appState);
     syncGridOverlay(appState);
@@ -581,23 +652,22 @@ export default function Room({ roomId, user }) {
     }
     lastSelCountRef.current = selCount;
     if (applying.current || !cur.current) return;
-    // Post-stroke smoothing: only strokes drawn locally in this session (tracked while
-    // they are the active newElement). Stored or remote strokes are never rewritten, so
-    // loading a page with many old strokes triggers no updateScene cascade. The
-    // updateScene is deferred so it never nests inside this onChange dispatch.
+    // Uniform-width finishing: strokes drawn locally in this session (tracked
+    // while they are the active newElement) get simulatePressure disabled on
+    // completion, so the brush width stays constant end to end like
+    // webwhiteboard/Miro. Real-pen strokes keep their recorded pressures.
+    // Stored or remote strokes are never rewritten, so loading a page with
+    // many old strokes triggers no updateScene cascade. The updateScene is
+    // deferred so it never nests inside this onChange dispatch.
     if (api_) {
-      const done = smoothTrack.current.collect(elements, appState);
+      const done = strokeTrack.current.collect(elements, appState);
       if (done.length) {
         const repl = new Map();
         for (const e of done) {
-          const hasPr = Array.isArray(e.pressures) && e.pressures.length === e.points.length;
-          const input = hasPr ? e.points.map((p, i) => [p[0], p[1], e.pressures[i]]) : e.points;
-          const out = smoothFreedrawPoints(input);
-          if (out !== input) {
+          if (e.simulatePressure) {
             repl.set(e.id, {
               ...e,
-              points: out.map((p) => [p[0], p[1]]),
-              ...(hasPr ? { pressures: out.map((p) => p[2]) } : {}),
+              simulatePressure: false,
               version: e.version + 1,
               versionNonce: Math.floor(Math.random() * 2 ** 31),
               updated: Date.now(),
