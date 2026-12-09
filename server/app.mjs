@@ -295,7 +295,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
   const broadcast = (st, msg, except) => { const s = JSON.stringify(msg); for (const c of st.clients) if (c !== except && c.readyState === 1) c.send(s); };
   rtc.setPeersListener((roomId, peers) => { const st = live.get(roomId); if (st) broadcast(st, { t: "av-peers", peers }); });
-  const presence = (st) => [...st.clients].map((c) => ({ id: c.user.id, name: c.user.name, role: c.role, hand: !!c.hand }));
+  const presence = (st) => [...st.clients].filter((c) => !c.hidden).map((c) => ({ id: c.user.id, name: c.user.name, role: c.role, hand: !!c.hand }));
   const roleRank = (role) => (role === "owner" ? 0 : role === "supervisor" ? 1 : 2);
   const dedupPresence = (st) => {
     const m = new Map();
@@ -1151,8 +1151,11 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     const st = loadRoom(roomId);
     if (st.clients.size >= config.maxParticipants) { send(ws, { t: "error", error: "room_full" }); return ws.close(4002, "full"); }
     ws.user = user; ws.role = mem.role; ws.roomId = roomId; ws.alive = true; ws.perms = livePerms(ws);
+    // Hidden supervision: the platform admin watches invisibly — never in presence, never in session stats, read-only.
+    ws.hidden = !!(user.is_admin && mem.role === "supervisor" && url.searchParams.get("hidden") === "1");
     st.clients.add(ws);
-    if (!st.sessionLogId) {
+    if (!ws.hidden) {
+      if (!st.sessionLogId) {
       const ownerRow = q.userRow.get(room.owner_id);
       st.sessionLogId = rid(10);
       st.sessionTeacherJoinedAt = ws.role === "owner" ? Date.now() : null;
@@ -1167,7 +1170,8 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
       const curStu = new Set([...st.clients].filter((c) => c.role !== "owner" && c.role !== "supervisor").map((c) => c.user.id)).size;
       if (curStu > st.peakStudents) st.peakStudents = curStu;
     }
-    q.updRoomSession.run(st.sessionTeacherJoinedAt, st.peakStudents, JSON.stringify([...st.sessionStudents.entries()].map(([id, name]) => ({ id, name }))), st.sessionLogId);
+      q.updRoomSession.run(st.sessionTeacherJoinedAt, st.peakStudents, JSON.stringify([...st.sessionStudents.entries()].map(([id, name]) => ({ id, name }))), st.sessionLogId);
+    }
     send(ws, {
       t: "init", you: user, role: ws.role, perms: ws.perms, name: room.name, locked: !!room.locked, chatOff: !!room.chat_off,
       timer: roomTimerInfo(room, st),
@@ -1175,7 +1179,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
       pages: [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name, elements: [...p.els.values()] })),
       files: q.files.all(roomId), peers: dedupPresence(st), avPeers: rtc.provider === "cloudflare" ? rtc.cfPeers(roomId) : [],
     });
-    broadcast(st, { t: "presence", peers: dedupPresence(st) }, ws);
+    if (!ws.hidden) broadcast(st, { t: "presence", peers: dedupPresence(st) }, ws);
 
     ws.on("pong", () => { ws.alive = true; });
     ws.on("message", (raw) => {
@@ -1201,7 +1205,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
           break;
         }
         case "cursor":
-          broadcast(st, { t: "cursor", id: user.id, name: user.name, page: m.page, x: +m.x, y: +m.y, tool: m.tool === "laser" ? "laser" : "pointer", button: m.button === "down" ? "down" : "up" }, ws); break;
+          if (!ws.hidden) broadcast(st, { t: "cursor", id: user.id, name: user.name, page: m.page, x: +m.x, y: +m.y, tool: m.tool === "laser" ? "laser" : "pointer", button: m.button === "down" ? "down" : "up" }, ws); break;
         case "file": {
           if (!ws.perms.upload) return deny("upload");
           if (typeof m.id !== "string" || typeof m.data !== "string" || !ALLOWED_IMG.includes(m.mime)) return send(ws, { t: "error", error: "bad_file_type" });
@@ -1246,7 +1250,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
         }
         case "chat": {
           const text = typeof m.text === "string" ? m.text.trim().slice(0, 1000) : "";
-          if (!ws.perms.chat) return deny("chat"); if (!text) return;
+          if (ws.hidden || !ws.perms.chat) return deny("chat"); if (!text) return;
           const msg = { id: rid(8), user_id: user.id, name: user.name, text, ts: Date.now() };
           q.insChat.run(msg.id, roomId, msg.user_id, msg.name, msg.text, msg.ts);
           broadcast(st, { t: "chat", msg }); break;
@@ -1276,7 +1280,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
           broadcast(st, { t: "ended", reason: "ended" }); rtc.end(roomId);
           for (const c of [...st.clients]) c.close(4003, "ended"); break;
         }
-        case "hand": ws.hand = !!m.up; broadcast(st, { t: "presence", peers: dedupPresence(st) }); break;
+        case "hand": if (!ws.hidden) { ws.hand = !!m.up; broadcast(st, { t: "presence", peers: dedupPresence(st) }); } break;
         case "view":
           // host-initiated view sync; only managers may broadcast it, and clients opt in to follow it
           if (!ws.perms.manage) return deny("view");
@@ -1293,7 +1297,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
       st.clients.delete(ws);
       const stillInRoom = [...st.clients].some((c) => c.user.id === ws.user.id);
       if (!stillInRoom && rtc.provider === "cloudflare") rtc.remove(roomId, ws.user.id);
-      broadcast(st, { t: "presence", peers: dedupPresence(st) });
+      if (!ws.hidden) broadcast(st, { t: "presence", peers: dedupPresence(st) });
       if (!st.clients.size) { closeSessionLog(st); flush(roomId); live.delete(roomId); roomGates.get(roomId)?.admitted.clear(); }
     });
   });

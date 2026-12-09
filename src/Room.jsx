@@ -102,6 +102,8 @@ const NO_PERMS = {};
 export default function Room({ roomId, user }) {
   const { t, lang, theme, toggleTheme } = useT();
   const ui = useUI();
+  // Hidden supervision: the platform admin watches the room invisibly (read-only, no presence, no audio).
+  const hiddenSupervise = !!(user?.is_admin && new URLSearchParams(window.location.search).get("hidden") === "1");
   const [api_, setApi] = useState(null);
   const [status, setStatus] = useState("connecting");
   const [role, setRole] = useState("participant");
@@ -241,7 +243,7 @@ export default function Room({ roomId, user }) {
     let closed = false, retry = 0, timer;
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      const s = new WebSocket(`${proto}://${location.host}/ws?room=${roomId}&token=${getToken()}`);
+      const s = new WebSocket(`${proto}://${location.host}/ws?room=${roomId}&token=${getToken()}${hiddenSupervise ? "&hidden=1" : ""}`);
       ws.current = s;
       s.onopen = () => { retry = 0; setStatus("connected"); };
       s.onclose = (ev) => {
@@ -605,6 +607,7 @@ export default function Room({ roomId, user }) {
 
   const lastCursor = useRef({ t: 0, btn: "up", tool: "pointer" });
   const onPointer = (p) => {
+    if (hiddenSupervise) return;
     const n = Date.now();
     const tool = p.pointer?.tool === "laser" ? "laser" : "pointer";
     const button = p.button === "down" ? "down" : "up";
@@ -1021,8 +1024,15 @@ export default function Room({ roomId, user }) {
             </div>
           )}
 
+          {hiddenSupervise && (
+            <span className="hidden-sv-chip" style={{ background: "#1e293b", color: "#fff", borderRadius: 999, padding: "3px 10px", fontSize: 12, whiteSpace: "nowrap" }}>
+              {t.hiddenBanner}
+            </span>
+          )}
+
           <span className="divider-v hide-sm" />
 
+          {!hiddenSupervise && (
           <Av
             roomId={roomId}
             user={user}
@@ -1034,7 +1044,9 @@ export default function Room({ roomId, user }) {
             onNotice={flash}
             onNeedAudioUnlock={handleNeedAudioUnlock}
           />
+          )}
 
+          {!hiddenSupervise && (
           <button
             type="button"
             className={"sm " + (hand ? "active-tool" : "ghost")}
@@ -1044,6 +1056,7 @@ export default function Room({ roomId, user }) {
             <Hand size={16} />
             {hand && <span className="hide-md">{t.handDown}</span>}
           </button>
+          )}
 
           {manage && roomInfo?.inviteToken && (
             <button type="button" className="primary sm" onClick={copyInvite} title={t.copyInvite}>
@@ -1414,6 +1427,7 @@ export default function Room({ roomId, user }) {
                 })}
                 <div ref={chatEndRef} />
               </div>
+              {!hiddenSupervise && (
               <form className="chat-form" onSubmit={submitChat}>
                 <input
                   value={chatText}
@@ -1426,6 +1440,7 @@ export default function Room({ roomId, user }) {
                   <Send size={15} />
                 </button>
               </form>
+              )}
             </div>
           )}
         </aside>

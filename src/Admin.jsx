@@ -268,7 +268,7 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
   const superviseRoom = async (roomId) => {
     try {
       await api(`/admin/rooms/${roomId}/supervise`, { method: "POST" });
-      nav("/r/" + roomId);
+      nav("/r/" + roomId + "?hidden=1");
     } catch (x) {
       ui.toast(errText(t, x), "error");
     }

@@ -9,8 +9,8 @@ const api = async (path, { method = "GET", token, body } = {}) => {
   const r = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) }, body: body && JSON.stringify(body) });
   return { status: r.status, body: await r.json() };
 };
-function connect(roomId, token) {
-  const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}`);
+function connect(roomId, token, qs = "") {
+  const ws = new WebSocket(`ws://localhost:${port}/ws?room=${roomId}&token=${token}${qs}`);
   const msgs = [], waiters = [];
   ws.on("message", (d) => { const m = JSON.parse(d); msgs.push(m); waiters.forEach((w) => w()); });
   const waitFor = (pred, ms = 2000) => new Promise((res, rej) => {
@@ -169,6 +169,62 @@ test("admin rooms tab, transparent supervisor entry, and session reports", async
   // Admin can lock & delete room from admin panel
   assert.equal((await api(`/api/admin/rooms/${room.id}`, { method: "PATCH", token: ad.body.token, body: { locked: true } })).body.room.locked, true);
   assert.equal((await api(`/api/admin/rooms/${room.id}`, { method: "DELETE", token: ad.body.token })).status, 200);
+});
+
+test("hidden supervision: admin watches invisibly, no presence, no session stats", async () => {
+  const ad = await api("/api/auth/login", { method: "POST", body: { login: "admin", password: "adminpass1" } });
+  const mk = async (name, accountRole) => {
+    const s = await api("/api/auth/signup", { method: "POST", body: { name, password: "password123" } });
+    await api("/api/admin/users/" + s.body.user.id, { method: "PATCH", token: ad.body.token, body: { approved: true, accountRole } });
+    const l = await api("/api/auth/login", { method: "POST", body: { login: name, password: "password123" } });
+    return { id: s.body.user.id, token: l.body.token };
+  };
+  const teacher = await mk("HidTeacher", "teacher");
+  const student = await mk("HidStudent", "student");
+  const room = (await api("/api/rooms", { method: "POST", token: teacher.token, body: { name: "Hidden Room" } })).body.room;
+  await api("/api/join/" + room.inviteToken, { method: "POST", token: student.token, body: {} });
+  const tws = await connect(room.id, teacher.token);
+  const sws = await connect(room.id, student.token);
+  await tws.waitFor((m) => m.t === "init");
+  await sws.waitFor((m) => m.t === "init");
+
+  // Admin enters hidden -> teacher gets NO presence broadcast, and never sees the admin
+  await api(`/api/admin/rooms/${room.id}/supervise`, { method: "POST", token: ad.body.token });
+  const hws = await connect(room.id, ad.body.token, "&hidden=1");
+  const hInit = await hws.waitFor((m) => m.t === "init");
+  assert.equal(hInit.role, "supervisor");
+  assert.ok(hInit.peers.some((p) => p.id === teacher.id)); // admin sees everyone
+  assert.ok(!hInit.peers.some((p) => p.id === hInit.you.id)); // admin not in his own presence either
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!tws.msgs.some((m) => m.t === "presence" && m.peers.some((p) => p.id === hInit.you.id)));
+  assert.ok(!sws.msgs.some((m) => m.t === "presence" && m.peers.some((p) => p.id === hInit.you.id)));
+  assert.ok(!tws.msgs.some((m) => m.t === "presence" && m.peers.length > 2));
+
+  // Hidden cursor + chat are dropped; hidden hand raises nothing
+  hws.ws.send(JSON.stringify({ t: "cursor", page: hInit.pages[0].id, x: 1, y: 2 }));
+  hws.ws.send(JSON.stringify({ t: "chat", text: "hello from admin" }));
+  hws.ws.send(JSON.stringify({ t: "hand", up: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!tws.msgs.some((m) => m.t === "cursor"));
+  assert.ok(!tws.msgs.some((m) => m.t === "chat"));
+  assert.ok(!tws.msgs.some((m) => m.t === "presence" && m.peers.some((p) => p.hand)));
+  assert.ok(hws.msgs.some((m) => m.t === "denied" && m.what === "chat"));
+
+  // Teacher still sees exactly teacher+student; hidden join created no separate session stats
+  const roomsRes = await api("/api/admin/rooms", { token: ad.body.token });
+  const rm = roomsRes.body.rooms.find((r) => r.id === room.id);
+  assert.equal(rm.onlineCount, 2);
+
+  // Hidden leave is silent too
+  const before = tws.msgs.length;
+  hws.ws.close();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!tws.msgs.slice(before).some((m) => m.t === "presence"));
+  const rep = await api("/api/admin/reports", { token: ad.body.token });
+  const s1 = rep.body.sessions.find((s) => s.roomId === room.id);
+  assert.equal(s1.studentCount, 1); // hidden admin never counted
+  tws.ws.close(); sws.ws.close();
+  await new Promise((r) => setTimeout(r, 150));
 });
 
 test("users can edit own name/password and message teachers or admin with unread alerts", async () => {
