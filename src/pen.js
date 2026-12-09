@@ -14,10 +14,10 @@
 // Tuned against webwhiteboard/Miro pen output: removes ±2-4px mouse jitter
 // at handwriting scale while keeping sharp corners (Arabic letter teeth)
 // within ~2px of the raw path (Miro rounds tips similarly).
-export const STABILIZER_PARAMS = { mincutoff: 1.2, beta: 0.09, dcutoff: 1.0 };
+export const STABILIZER_PARAMS = { mincutoff: 1.2, beta: 0.12, dcutoff: 2.0 };
 
 export class OneEuroFilter {
-  constructor({ mincutoff = 1.2, beta = 0.09, dcutoff = 1.0 } = {}) {
+  constructor({ mincutoff = 1.2, beta = 0.12, dcutoff = 2.0 } = {}) {
     this.mincutoff = mincutoff;
     this.beta = beta;
     this.dcutoff = dcutoff;
