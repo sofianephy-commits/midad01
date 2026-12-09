@@ -66,6 +66,7 @@ import { useT } from "./i18n.jsx";
 import Av from "./Av.jsx";
 import { useUI } from "./ui.jsx";
 import { renderPdf, exportPagesPdf } from "./tools.js";
+import { smoothFreedrawPoints } from "./smooth.js";
 import LatexModal from "./LatexModal.jsx";
 import RoomSettingsModal from "./RoomSettingsModal.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
@@ -156,6 +157,7 @@ export default function Room({ roomId, user }) {
   const scenes = useRef(new Map());
   const sent = useRef(new Map());
   const sentFiles = useRef(new Set());
+  const smoothed = useRef(new Set()); // freedraw ids already post-processed
   const cur = useRef(null);
   const applying = useRef(false);
   const roleRef = useRef(role);
@@ -579,6 +581,34 @@ export default function Room({ roomId, user }) {
     }
     lastSelCountRef.current = selCount;
     if (applying.current || !cur.current) return;
+    // Post-stroke smoothing: a committed freehand stroke (has lastCommittedPoint) gets its
+    // raw mouse points replaced once with smoothed ones; the re-entrant onChange broadcasts it.
+    if (api_) {
+      for (const e of elements) {
+        if (e.type === "freedraw" && e.lastCommittedPoint && Array.isArray(e.points) && e.points.length >= 6 && !smoothed.current.has(e.id)) {
+          smoothed.current.add(e.id);
+          const hasPr = Array.isArray(e.pressures) && e.pressures.length === e.points.length;
+          const input = hasPr ? e.points.map((p, i) => [p[0], p[1], e.pressures[i]]) : e.points;
+          const out = smoothFreedrawPoints(input);
+          if (out !== input) {
+            const upd = elements.map((el) =>
+              el.id === e.id
+                ? {
+                    ...el,
+                    points: out.map((p) => [p[0], p[1]]),
+                    ...(hasPr ? { pressures: out.map((p) => p[2]) } : {}),
+                    version: el.version + 1,
+                    versionNonce: Math.floor(Math.random() * 2 ** 31),
+                    updated: Date.now(),
+                  }
+                : el
+            );
+            api_.updateScene({ elements: upd, captureUpdate: CaptureUpdateAction.NEVER });
+            return;
+          }
+        }
+      }
+    }
     const mp = scenes.current.get(cur.current) || new Map();
     scenes.current.set(cur.current, mp);
     const changed = [];
