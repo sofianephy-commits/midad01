@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node server/index.mjs",
     "dev:vite": "vite",
-    "build": "vite build && node scripts/patch-freedraw-render.mjs",
+    "build": "vite build",
     "start": "node server/index.mjs",
     "lint": "node --check server/index.mjs server/app.mjs server/db.mjs server/config.mjs server/auth.mjs server/backup.mjs server/roles.mjs server/rtc.mjs",
     "test": "node --test server/test/*.test.mjs"
