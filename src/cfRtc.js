@@ -471,7 +471,11 @@ export class CfRoom {
           for (let i = 0; i < toSubscribe.length; i++) {
             const req = toSubscribe[i];
             const rt = resTracks[i];
-            if (!rt || rt.errorCode || rt.mid === undefined) continue;
+            if (!rt || rt.errorCode || rt.mid === undefined || rt.mid === "") {
+              // transient failure (e.g. track not flowing yet): let a later av-peers sync retry it
+              if (rt && rt.errorCode) this._attemptedSubs.delete(req.subKey);
+              continue;
+            }
             const mid = String(rt.mid);
             this._midMeta.set(mid, req);
             this._remoteSubs.set(req.subKey, { ...req, mid });
