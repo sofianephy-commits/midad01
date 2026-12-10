@@ -130,8 +130,10 @@ test("waiting room: already-enrolled student must also wait when host turns wait
 import { createApp as mk } from "../app.mjs";
 const jwtClaims = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url"));
 test("rtc: not configured -> honest 503; configured -> token grants follow server permissions", async () => {
-  const a0 = mk({ dbPath: ":memory:", log: { log() {} }, env: {} }); const p0 = await a0.listen(0);
-  const r0 = await fetch(`http://localhost:${p0}/api/rtc`).then((r) => r.json()); assert.equal(r0.configured, false);
+  const a0 = mk({ dbPath: ":memory:", log: { log() {} }, env: { ...TEST_ENV } }); const p0 = await a0.listen(0);
+  const anon = await fetch(`http://localhost:${p0}/api/rtc`); assert.equal(anon.status, 401, "usage data requires a session");
+  const u0 = await approvedSignup(`http://localhost:${p0}`, "cfg0");
+  const r0 = await fetch(`http://localhost:${p0}/api/rtc`, { headers: { authorization: "Bearer " + u0.token } }).then((r) => r.json()); assert.equal(r0.configured, false);
   await a0.close();
   const a1 = mk({ dbPath: ":memory:", log: { log() {} }, env: { ...TEST_ENV, LIVEKIT_URL: "ws://127.0.0.1:1", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s".repeat(40), ENABLE_VIDEO: "1" } });
   const p1 = await a1.listen(0); const b1 = `http://localhost:${p1}`;
@@ -165,7 +167,7 @@ test("rtc: audio-only by default, even for hosts", async () => {
   const room = (await fetch(b + "/api/rooms", { method: "POST", headers: hd, body: JSON.stringify({ name: "x" }) }).then((r) => r.json())).room;
   const tok = (await fetch(`${b}/api/rooms/${room.id}/rtc-token`, { method: "POST", headers: hd }).then((r) => r.json())).token;
   assert.deepEqual(jwtClaims(tok).video.canPublishSources, ["microphone"]);
-  assert.equal((await fetch(b + "/api/rtc").then((r) => r.json())).video, false);
+  assert.equal((await fetch(b + "/api/rtc", { headers: hd }).then((r) => r.json())).video, false);
   await a.close();
 });
 
@@ -222,7 +224,8 @@ test("rtc: cloudflare SFU session, server-side permission checks, remote subscri
     return { status: r.status, body: await r.json() };
   };
   try {
-    const rtcCfg = await call("/api/rtc");
+    const cfgU = await approvedSignup(b, "cfg1");
+    const rtcCfg = await call("/api/rtc", cfgU.token);
     assert.equal(rtcCfg.body.configured, true);
     assert.equal(rtcCfg.body.provider, "cloudflare");
     assert.equal(rtcCfg.body.video, false);

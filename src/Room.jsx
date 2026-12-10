@@ -73,6 +73,7 @@ import { createPointStabilizer, createStrokeTracker } from "./pen.js";
 import LatexModal from "./LatexModal.jsx";
 import RoomSettingsModal from "./RoomSettingsModal.jsx";
 import TextDictation from "./TextDictation.jsx";
+import TextBoxFrame from "./TextBoxFrame.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
 
 const COLORS = [
@@ -107,7 +108,7 @@ const NO_PERMS = {};
 // Live phone-camera tile floating over the board. The teacher drags and
 // resizes it; its geometry is broadcast to the room so every student sees it
 // in the same spot. Students get a read-only view.
-function PhoneCamTile({ track, tile, canMove, onChange, waitingText, title }) {
+function PhoneCamTile({ track, tile, canMove, onChange, waitingText, title, onClose, closeLabel }) {
   const vref = useRef(null);
   const rootRef = useRef(null);
   const liveTile = useRef(tile);
@@ -160,6 +161,18 @@ function PhoneCamTile({ track, tile, canMove, onChange, waitingText, title }) {
       title={title}
     >
       <div className="cam-tile-badge"><Video size={11} /></div>
+      {onClose && (
+        <button
+          type="button"
+          className="cam-tile-close"
+          aria-label={closeLabel}
+          title={closeLabel}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+        >
+          <X size={12} />
+        </button>
+      )}
       {track ? <video ref={vref} autoPlay playsInline muted /> : <div className="cam-tile-waiting">{waitingText}</div>}
       {canMove && <div className="cam-tile-resize" onPointerDown={(e) => dragStart(e, true)} />}
     </div>
@@ -1437,6 +1450,9 @@ export default function Room({ roomId, user }) {
               onEditorOpen={() => { setPropsHidden(false); setPropsCollapsed(false); }}
             />
           )}
+          {api_ && canDraw && perms.text && ["owner", "host", "cohost"].includes(role) && (
+            <TextBoxFrame boardRef={boardRef} api={api_} pageId={pageId} />
+          )}
           {(camTrack || camPeerLive) && (
             <PhoneCamTile
               track={camTrack}
@@ -1445,6 +1461,8 @@ export default function Room({ roomId, user }) {
               waitingText={t.camWaiting}
               title={manage ? t.camTileTitle : ""}
               onChange={camTileChange}
+              onClose={manage ? stopCam : undefined}
+              closeLabel={t.camCloseTile}
             />
           )}
           {camQr && (

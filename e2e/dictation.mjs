@@ -106,7 +106,8 @@ try {
   await host.waitForSelector(mic, { hidden: true });
   assert.equal(await host.evaluate(() => window.mockSpeech.aborted), true);
   await host.mouse.click(417, 316);
-  await host.keyboard.press('Enter');
+  await host.waitForSelector('.textbox-frame', { timeout: 5000 });
+  await host.mouse.click(417, 316);
   await host.waitForSelector(editor, { timeout: 5000 });
   await value('مرحباً بكم في درس اليوم! Welcome everyone');
   const ids = await viewer.evaluate(() => [...new Set(window.seen.filter((e) => e.type === 'text').map((e) => e.id))]);
@@ -128,11 +129,36 @@ try {
   await value('مرحباً بكم في درس اليوم! Welcome everyone Now reset phrase');
   await host.click(mic);
 
-  // No resizable dictation frame remains: width control happens on the
-  // committed text element through Excalidraw's native selection handles.
+  // Word-style text box frame on the committed text: continuous border and
+  // eight circular handles; dragging an edge resizes width and rewraps.
+  await host.keyboard.press('Escape');
+  await host.waitForSelector(editor, { hidden: true });
+  const cnv = await (await host.$('canvas.interactive')).boundingBox();
+  const lastText = () => viewer.evaluate(() => window.seen.filter((x) => x.type === 'text').at(-1));
+  const tel = await lastText();
+  await host.mouse.click(cnv.x + tel.x + tel.width / 2, cnv.y + tel.y + tel.height / 2);
+  await host.waitForSelector('.textbox-frame');
+  assert.equal(await host.$$eval('.textbox-frame-handle', (h) => h.length), 8);
+  assert.equal(await host.$eval('.textbox-frame-handle', (e) => getComputedStyle(e).borderRadius), '50%');
   assert.equal(await host.$('.dictation-frame'), null);
   assert.equal(await host.$('.dictation-frame-handle'), null);
-  console.log('Passed: Arabic interim and final, student sync without controls, no frame or outline while typing, stop and edit, mic-only toolbar stays ar-SA, finalize and reopen, results-reset keeps text');
+  const fsBefore = tel.fontSize;
+  const eb = await (await host.$('.textbox-frame-handle[data-handle="e"]')).boundingBox();
+  await host.mouse.move(eb.x + eb.width / 2, eb.y + eb.height / 2);
+  await host.mouse.down();
+  await host.mouse.move(eb.x - 170, eb.y + eb.height / 2, { steps: 8 });
+  await host.mouse.up();
+  await viewer.waitForFunction((w) => {
+    const t = window.seen.filter((x) => x.type === 'text').at(-1);
+    return t && t.width < w - 100 && (t.text || '').includes('\n');
+  }, { timeout: 5000 }, tel.width);
+  assert.equal((await lastText()).fontSize, fsBefore, 'width resize rewraps, font size unchanged');
+  // The frame survives the resize; Delete removes the element as a tombstone.
+  await host.waitForSelector('.textbox-frame');
+  await host.keyboard.press('Delete');
+  await viewer.waitForFunction(() => window.seen.filter((x) => x.type === 'text').at(-1)?.isDeleted === true, { timeout: 5000 });
+  await host.waitForSelector('.textbox-frame', { hidden: true });
+  console.log('Passed: Arabic interim and final, student sync without controls, no frame or outline while typing, stop and edit, mic-only toolbar stays ar-SA, finalize and reopen, results-reset keeps text, Word-style frame select/rewrap-resize/delete');
 } finally {
   await browser.close();
 }

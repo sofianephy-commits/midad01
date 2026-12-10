@@ -89,6 +89,7 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
   const [editingRoom, setEditingRoom] = useState(null);
   const [addStudentRoom, setAddStudentRoom] = useState(null);
   const [now, setNow] = useState(() => Date.now());
+  const [rtcUsage, setRtcUsage] = useState(null);
 
   const load = useCallback(
     () =>
@@ -109,6 +110,15 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
+  }, []);
+
+  // Live broadcast usage meter (admin only): refresh every 5 seconds.
+  useEffect(() => {
+    let stop = false;
+    const tick = () => api("/rtc").then((r) => { if (!stop) setRtcUsage(r.usage || null); }).catch(() => {});
+    tick();
+    const id = setInterval(tick, 5000);
+    return () => { stop = true; clearInterval(id); };
   }, []);
 
   if (!user.is_admin) {
@@ -553,6 +563,20 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
             <h1 className="page-title">{t.adminPanel}</h1>
             <p className="page-sub">{t.adminNote}</p>
           </div>
+          {rtcUsage && rtcUsage.limitBytes > 0 && (
+            <div className="rtc-usage-card" role="status">
+              <div className="rtc-usage-label">
+                <BarChart3 size={14} />
+                <span>{t.rtcUsage}</span>
+              </div>
+              <div className="rtc-usage-bar">
+                <span style={{ width: Math.min(100, (rtcUsage.bytes / rtcUsage.limitBytes) * 100) + "%" }} />
+              </div>
+              <div className="rtc-usage-nums">
+                {(rtcUsage.bytes / 1e9).toFixed(2)} / {Math.round(rtcUsage.limitBytes / 1e9)} GB
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="section-bar">

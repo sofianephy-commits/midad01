@@ -1004,7 +1004,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     load: () => { const r = q.getSetting.get("rtc_usage"); return r ? JSON.parse(r.value) : null; },
     save: (u) => q.setSetting.run("rtc_usage", JSON.stringify(u)),
   });
-  route("GET", /^\/api\/rtc$/, async (req, res) => json(res, 200, { configured: rtc.configured, provider: rtc.provider, video: rtc.video, usage: rtc.usage() }));
+  route("GET", /^\/api\/rtc$/, async (req, res) => json(res, 200, { configured: rtc.configured, provider: rtc.provider, video: rtc.video, usage: rtc.usage() }), true);
   const cfGate = (req, res, u, roomId) => {
     if (!rtc.configured || rtc.provider !== "cloudflare") { json(res, 503, { error: "rtc_not_configured" }); return null; }
     const r = q.roomById.get(roomId); const mem = r && q.member.get(r.id, u.id);
