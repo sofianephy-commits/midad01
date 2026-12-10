@@ -32,6 +32,7 @@ import {
   Users,
   Mail,
   BookOpen,
+  UserPlus,
 } from "lucide-react";
 import { api, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
@@ -39,6 +40,7 @@ import { useUI } from "./ui.jsx";
 import AccountMenu, { MessagesPanel } from "./AccountMenu.jsx";
 import BoardGuide from "./BoardGuide.jsx";
 import RoomEditModal from "./RoomEditModal.jsx";
+import AddStudentModal from "./AddStudentModal.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
 const fmt = (ts, lang) =>
@@ -85,6 +87,7 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
   const [qRoom, setQRoom] = useState("");
   const [qReport, setQReport] = useState("");
   const [editingRoom, setEditingRoom] = useState(null);
+  const [addStudentRoom, setAddStudentRoom] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(
@@ -972,6 +975,10 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
                         <Pencil size={14} />
                         <span>{t.edit}</span>
                       </button>
+                      <button type="button" className="sm" onClick={() => setAddStudentRoom(r)}>
+                        <UserPlus size={14} />
+                        <span>{t.addStudent}</span>
+                      </button>
                       <button type="button" className="danger sm" onClick={() => deleteAdminRoom(r)}>
                         <Trash2 size={14} />
                         <span>{t.del}</span>
@@ -1142,6 +1149,14 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
           apiBase="/admin/rooms"
           onSaved={load}
           onClose={() => setEditingRoom(null)}
+        />
+      )}
+      {addStudentRoom && (
+        <AddStudentModal
+          room={addStudentRoom}
+          users={data?.users || []}
+          onAdded={load}
+          onClose={() => setAddStudentRoom(null)}
         />
       )}
     </div>

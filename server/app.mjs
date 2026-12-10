@@ -615,6 +615,15 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     applyRole(m[1], m[2], target.role);
     json(res, 200, { ok: true });
   }), true);
+  route("POST", /^\/api\/admin\/rooms\/([\w-]+)\/members$/, adminOnly(async (req, res, me, m) => {
+    const r = q.roomById.get(m[1]); if (!r) return json(res, 404, { error: "not_found" });
+    const { userId } = await readBody(req);
+    const tgt = typeof userId === "string" ? q.userRow.get(userId) : null;
+    if (!tgt) return json(res, 404, { error: "user_not_found" });
+    if (q.member.get(r.id, tgt.id)) return json(res, 200, { added: false });
+    q.insMember.run(r.id, tgt.id, "participant");
+    json(res, 200, { added: true });
+  }), true);
   route("GET", /^\/api\/admin\/rooms$/, adminOnly(async (req, res) => {
     purgeExpiredTrials();
     const s = getSettings();

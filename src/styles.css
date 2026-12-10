@@ -3342,6 +3342,35 @@ table.matrix td.no {
   outline: 1px solid #60a5fa !important;
   box-shadow: 0 0 0 4px #60a5fa22;
 }
+.add-student-list {
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.add-student-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line, #cbd5e1);
+  border-radius: 9px;
+}
+.add-student-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-student-joined {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .dictation-panel {
   border-top: 1px solid #cbd5e1;
   padding: 6px;
