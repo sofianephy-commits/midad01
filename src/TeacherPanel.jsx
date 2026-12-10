@@ -11,6 +11,7 @@ import {
   Copy,
   RefreshCw,
   Trash2,
+  Pencil,
   ArrowUpLeft,
   ArrowUpRight,
   Clock,
@@ -41,6 +42,7 @@ import { useT } from "./i18n.jsx";
 import { useUI } from "./ui.jsx";
 import AccountMenu from "./AccountMenu.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
+import RoomEditModal from "./RoomEditModal.jsx";
 import BoardGuide from "./BoardGuide.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
@@ -131,6 +133,7 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
   const [openRoomCfg, setOpenRoomCfg] = useState({});
   const [roomDrafts, setRoomDrafts] = useState({});
   const [permTarget, setPermTarget] = useState(null); // { roomId, roomName, student }
+  const [editingRoom, setEditingRoom] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(
@@ -755,6 +758,15 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
                             <span className="hide-md">{t.endSession}</span>
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="icon-sm"
+                          onClick={() => setEditingRoom(r.id)}
+                          title={t.edit}
+                          aria-label={t.edit}
+                        >
+                          <Pencil size={14} />
+                        </button>
                         <button type="button" className="danger icon-sm" onClick={() => deleteRoom(r)} title={t.del}>
                           <Trash2 size={14} />
                         </button>
@@ -1274,6 +1286,14 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
           }
           onBan={() => patchMember(permTarget.roomId, activePermTarget.userId, { ban: true }, t.permSaved)}
           onClose={() => setPermTarget(null)}
+        />
+      )}
+      {editingRoom && (
+        <RoomEditModal
+          roomId={editingRoom}
+          apiBase="/rooms"
+          onSaved={load}
+          onClose={() => setEditingRoom(null)}
         />
       )}
     </div>

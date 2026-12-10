@@ -655,6 +655,10 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     }
     json(res, 200, { roomId: r.id, role: existing?.role === "owner" ? "owner" : "supervisor" });
   }), true);
+  route("GET", /^\/api\/admin\/rooms\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
+    const r = q.roomById.get(m[1]); if (!r) return json(res, 404, { error: "not_found" });
+    json(res, 200, { room: publicRoom(r, "owner") });
+  }), true);
   route("PATCH", /^\/api\/admin\/rooms\/([\w-]+)$/, adminOnly(async (req, res, me, m) => {
     const r = q.roomById.get(m[1]); if (!r) return json(res, 404, { error: "not_found" });
     const updated = applyRoomPatch(r, await readBody(req));

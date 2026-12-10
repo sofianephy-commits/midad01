@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Pencil,
   ArrowUpLeft,
   ArrowUpRight,
   FolderOpen,
@@ -24,6 +25,7 @@ import PhoneCam from "./PhoneCam.jsx";
 import Admin from "./Admin.jsx";
 import TeacherPanel from "./TeacherPanel.jsx";
 import AccountMenu from "./AccountMenu.jsx";
+import RoomEditModal from "./RoomEditModal.jsx";
 import { useUI } from "./ui.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
@@ -262,6 +264,7 @@ function Dashboard({ user, onLogout, onUserUpdate, unreadCount, onUnreadChange }
   const [query, setQuery] = useState("");
   const [err, setErr] = useState("");
   const [pendingN, setPendingN] = useState(0);
+  const [editingRoom, setEditingRoom] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
   const load = () => api("/rooms").then((r) => setRooms(r.rooms)).catch(() => {});
@@ -535,15 +538,26 @@ function Dashboard({ user, onLogout, onUserUpdate, unreadCount, onUnreadChange }
                     {isRtl ? <ArrowUpLeft size={14} /> : <ArrowUpRight size={14} />}
                   </button>
                   {r.role === "owner" && (
-                    <button
-                      type="button"
-                      className="danger icon-sm"
-                      onClick={() => remove(r.id)}
-                      title={t.del}
-                      aria-label={t.del}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="icon-sm"
+                        onClick={() => setEditingRoom(r.id)}
+                        title={t.edit}
+                        aria-label={t.edit}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="danger icon-sm"
+                        onClick={() => remove(r.id)}
+                        title={t.del}
+                        aria-label={t.del}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -551,6 +565,14 @@ function Dashboard({ user, onLogout, onUserUpdate, unreadCount, onUnreadChange }
           </div>
         )}
       </main>
+      {editingRoom && (
+        <RoomEditModal
+          roomId={editingRoom}
+          apiBase="/rooms"
+          onSaved={load}
+          onClose={() => setEditingRoom(null)}
+        />
+      )}
     </div>
   );
 }

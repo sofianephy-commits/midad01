@@ -38,6 +38,7 @@ import { useT } from "./i18n.jsx";
 import { useUI } from "./ui.jsx";
 import AccountMenu, { MessagesPanel } from "./AccountMenu.jsx";
 import BoardGuide from "./BoardGuide.jsx";
+import RoomEditModal from "./RoomEditModal.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
 const fmt = (ts, lang) =>
@@ -83,6 +84,7 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
   const [query, setQuery] = useState("");
   const [qRoom, setQRoom] = useState("");
   const [qReport, setQReport] = useState("");
+  const [editingRoom, setEditingRoom] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(
@@ -966,6 +968,10 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
                         {r.locked ? <Unlock size={14} /> : <Lock size={14} />}
                         <span>{r.locked ? t.unlock : t.lock}</span>
                       </button>
+                      <button type="button" className="sm" onClick={() => setEditingRoom(r.id)}>
+                        <Pencil size={14} />
+                        <span>{t.edit}</span>
+                      </button>
                       <button type="button" className="danger sm" onClick={() => deleteAdminRoom(r)}>
                         <Trash2 size={14} />
                         <span>{t.del}</span>
@@ -1130,6 +1136,14 @@ export default function Admin({ user, onLogout, onUserUpdate, unreadCount = 0, o
           )}
         </div>
       </main>
+      {editingRoom && (
+        <RoomEditModal
+          roomId={editingRoom}
+          apiBase="/admin/rooms"
+          onSaved={load}
+          onClose={() => setEditingRoom(null)}
+        />
+      )}
     </div>
   );
 }
