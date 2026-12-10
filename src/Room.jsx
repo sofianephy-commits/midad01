@@ -69,6 +69,7 @@ import { renderPdf, exportPagesPdf } from "./tools.js";
 import { createPointStabilizer, createStrokeTracker } from "./pen.js";
 import LatexModal from "./LatexModal.jsx";
 import RoomSettingsModal from "./RoomSettingsModal.jsx";
+import TextDictation from "./TextDictation.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
 
 const COLORS = [
@@ -148,6 +149,7 @@ export default function Room({ roomId, user }) {
   const [audioUnlockFn, setAudioUnlockFn] = useState(null);
   const handleNeedAudioUnlock = useCallback((fn) => setAudioUnlockFn((prev) => (prev === fn ? prev : fn)), []);
   const gridRef = useRef(null);
+  const boardRef = useRef(null);
   const lastToolRef = useRef(null);
   const lastSelCountRef = useRef(0);
   const warnedRef = useRef(false);
@@ -1274,6 +1276,7 @@ export default function Room({ roomId, user }) {
             "board" +
             (propsHidden ? " props-hidden" : propsCollapsed ? " props-collapsed" : "")
           }
+          ref={boardRef}
           dir="ltr"
           onPointerDownCapture={(e) => {
             if (e.target.closest?.(".props-close-btn")) return;
@@ -1311,6 +1314,9 @@ export default function Room({ roomId, user }) {
               <MainMenu.DefaultItems.ToggleTheme />
             </MainMenu>
           </Excalidraw>
+          {api_ && canDraw && perms.text && ["owner", "host", "cohost"].includes(role) && (
+            <TextDictation boardRef={boardRef} isRtl={isRtl} pageId={pageId} />
+          )}
           {gridOn && <div className="board-grid" ref={gridRef} aria-hidden="true" />}
           {rotHandle && canDraw && (
             <div className="rot-handle-badge" style={{ left: rotHandle.x, top: rotHandle.y }} aria-hidden="true">

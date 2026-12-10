@@ -3335,3 +3335,40 @@ table.matrix td.no {
   }
 }
 
+
+/* Local-only controls around the existing canvas text editor. */
+.excalidraw textarea.dictation-editor {
+  border-radius: 4px;
+  outline: 1px solid #60a5fa !important;
+  box-shadow: 0 0 0 4px #60a5fa22;
+}
+.dictation-toolbar {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #fff;
+  color: #1e293b;
+  box-shadow: 0 3px 12px #0f172a2b;
+}
+.dictation-toolbar button {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0 6px;
+  background: #f1f5f9;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 700;
+}
+.dictation-toolbar button:hover:not(:disabled) { background: #dbeafe; }
+.dictation-toolbar button[aria-pressed="true"] { background: #fee2e2; color: #b91c1c; }
+.dictation-toolbar button:disabled { opacity: .55; }
+.dictation-notice { max-width: min(220px, 42vw); padding-inline: 5px; font-size: 11px; line-height: 1.3; }
