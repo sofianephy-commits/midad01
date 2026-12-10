@@ -1319,16 +1319,18 @@ export default function Room({ roomId, user }) {
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
-          <button
-            type="button"
-            className={"sm " + (side ? "active-tool" : "ghost")}
-            onClick={() => setSide((s) => !s)}
-            title={t.participants}
-          >
-            <Users size={16} />
-            <span className="tabular">{peers.length}</span>
-            {!side && unread > 0 && <span className="nav-count">{unread}</span>}
-          </button>
+          {!manage && (
+            <button
+              type="button"
+              className={"sm " + (side ? "active-tool" : "ghost")}
+              onClick={() => setSide((s) => !s)}
+              title={t.participants}
+            >
+              <Users size={16} />
+              <span className="tabular">{peers.length}</span>
+              {!side && unread > 0 && <span className="nav-count">{unread}</span>}
+            </button>
+          )}
         </div>
       </header>
 
