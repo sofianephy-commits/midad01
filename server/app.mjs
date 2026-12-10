@@ -92,6 +92,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     files: db.prepare("SELECT id,mime,data FROM files WHERE room_id=?"),
     allSettings: db.prepare("SELECT key,value FROM app_settings"),
     setSetting: db.prepare("INSERT OR REPLACE INTO app_settings (key,value) VALUES (?,?)"),
+    getSetting: db.prepare("SELECT value FROM app_settings WHERE key=?"),
     delOtherUserSessions: db.prepare("DELETE FROM sessions WHERE user_id=? AND token!=?"),
     adminUsersList: db.prepare("SELECT id,name FROM users WHERE is_admin=1"),
     insMsg: db.prepare("INSERT INTO messages (id,sender_id,recipient_id,subject,body,created_at) VALUES (?,?,?,?,?,?)"),
@@ -986,7 +987,11 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     const p = effPerms(mem.role, JSON.parse(mem.perms)); if (r.mic_lock && !p.manage) p.mic = false;
     json(res, 200, { provider: rtc.provider, url: rtc.url, token: await rtc.token(u, r.id, p) });
   }, true);
-  route("GET", /^\/api\/rtc$/, async (req, res) => json(res, 200, { configured: rtc.configured, provider: rtc.provider, video: rtc.video }));
+  rtc.setUsageStore({
+    load: () => { const r = q.getSetting.get("rtc_usage"); return r ? JSON.parse(r.value) : null; },
+    save: (u) => q.setSetting.run("rtc_usage", JSON.stringify(u)),
+  });
+  route("GET", /^\/api\/rtc$/, async (req, res) => json(res, 200, { configured: rtc.configured, provider: rtc.provider, video: rtc.video, usage: rtc.usage() }));
   const cfGate = (req, res, u, roomId) => {
     if (!rtc.configured || rtc.provider !== "cloudflare") { json(res, 503, { error: "rtc_not_configured" }); return null; }
     const r = q.roomById.get(roomId); const mem = r && q.member.get(r.id, u.id);

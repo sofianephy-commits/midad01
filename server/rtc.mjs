@@ -15,6 +15,58 @@ function inferTrackKind(track) {
   return "";
 }
 
+// Monthly egress meter: estimates Cloudflare Realtime SFU/TURN downstream usage
+// from active subscriptions (subscriber x track seconds x conservative bitrate
+// estimate, plus a safety factor for TURN relay traffic), persisted through an
+// injected store, and trips a hard cutoff that drops all media for the rest of
+// the calendar month so the bill can never pass the free allowance.
+const METER_RATE_BPS = { cam: 150_000, scr: 250_000, mic: 12_000 }; // bytes/sec, conservative-high
+const METER_SAFETY = 1.25;
+export function createUsageMeter(store = {}, limitBytes = 900e9, now = () => Date.now()) {
+  const monthKey = () => new Date(now()).toISOString().slice(0, 7);
+  let usage = null;
+  try { usage = store.load?.() || null; } catch { usage = null; }
+  if (!usage || usage.month !== monthKey()) usage = { month: monthKey(), bytes: 0, blocked: false };
+  const subs = new Map(); // key -> { kind, pubSessionId, subUserId, mid, lastTick }
+  let onTrip = null;
+  let storeRef = store;
+  const persist = () => { try { storeRef.save?.(usage); } catch {} };
+  const attachStore = (s2) => {
+    let u = null;
+    try { u = s2?.load?.() || null; } catch { u = null; }
+    if (u && u.month === monthKey()) usage = u;
+    storeRef = s2 || {};
+    persist();
+  };
+  const accrueOne = (s, t) => { usage.bytes += (METER_RATE_BPS[s.kind] || METER_RATE_BPS.mic) * Math.max(0, t - s.lastTick) / 1000 * METER_SAFETY; s.lastTick = t; };
+  const accrue = () => {
+    if (usage.month !== monthKey()) usage = { month: monthKey(), bytes: 0, blocked: false };
+    for (const s of subs.values()) accrueOne(s, now());
+    if (!usage.blocked && usage.bytes >= limitBytes) {
+      usage.blocked = true;
+      subs.clear();
+      persist();
+      try { onTrip?.(); } catch {}
+      return;
+    }
+    persist();
+  };
+  const endSub = (key) => { const s = subs.get(key); if (!s) return; accrueOne(s, now()); subs.delete(key); };
+  return {
+    accrue,
+    addSub(key, meta) { subs.set(key, { ...meta, lastTick: now() }); },
+    endSub,
+    endSubsWhere(pred) { for (const [k, s] of [...subs.entries()]) if (pred(s)) endSub(k); },
+    check() {
+      accrue();
+      if (usage.blocked) { const err = new Error("monthly_limit"); err.status = 402; throw err; }
+    },
+    setOnTrip(fn) { onTrip = fn; },
+    attachStore,
+    usage: () => ({ month: usage.month, bytes: Math.round(usage.bytes), limitBytes, blocked: usage.blocked }),
+  };
+}
+
 export function createRtc(env = process.env) {
   const cfAppId = String(env.CLOUDFLARE_SFU_APP_ID || "").trim();
   const cfSecret = String(env.CLOUDFLARE_SFU_APP_SECRET || "").trim();
@@ -33,6 +85,9 @@ export function createRtc(env = process.env) {
 
   const admin = !cfConfigured && lkConfigured ? new RoomServiceClient(http, key, secret) : null;
   const grantFor = (p) => { const s = sourcesFor(p, video); return { canSubscribe: true, canPublish: s.length > 0, canPublishData: false, canPublishSources: s }; };
+
+  const limitBytes = +env.RTC_FREE_LIMIT_BYTES > 0 ? +env.RTC_FREE_LIMIT_BYTES : (+env.RTC_FREE_LIMIT_GB || 900) * 1e9;
+  const meter = createUsageMeter(undefined, limitBytes);
 
   // Room state for Cloudflare Realtime SFU: roomId -> Map<userId, { userId, name, sessionId, tracks, speaking }>
   const cfRooms = new Map();
@@ -120,6 +175,8 @@ export function createRtc(env = process.env) {
     configured, provider, url, video,
     setPeersListener(fn) { onPeersChanged = fn; },
     cfPeers,
+    usage: () => meter.usage(),
+    setUsageStore(store) { meter.attachStore(store); },
 
     // LiveKit token flow
     async token(user, roomId, p) {

@@ -112,6 +112,7 @@ export default function PhoneCam({ token }) {
     } catch (e) {
       pc.current?.close(); pc.current = null;
       if (e.code === "cam_link_expired") setPhase("expired");
+      else if (e.code === "monthly_limit") { setErr("وصل البث إلى الحد المجاني لهذا الشهر. يتجدد مطلع الشهر القادم."); setPhase("error"); }
       else { setErr("تعذر بدء البث. أعد المحاولة."); setPhase("preview"); }
     }
   };

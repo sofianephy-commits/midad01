@@ -943,7 +943,9 @@ export default function Room({ roomId, user }) {
       const d = await api(`/rooms/${roomId}/cam-link`, { method: "POST" });
       const url = `${location.origin}/cam/${d.token}`;
       const qrData = await QRCode.toDataURL(url, { width: 512, margin: 1 });
-      setCamQr({ url, qrData, exp: Date.now() + d.expiresIn * 1000 });
+      let usage = null;
+      try { usage = (await api("/rtc")).usage || null; } catch {}
+      setCamQr({ url, qrData, exp: Date.now() + d.expiresIn * 1000, usage });
     } catch (e) {
       flash((e && e.code && t.errors[e.code]) || t.err, "error");
     }
@@ -1461,6 +1463,9 @@ export default function Room({ roomId, user }) {
                     <p className="muted cam-qr-hint">{t.errors.cam_link_expired}</p>
                   )}
                   {camPeerLive && <p className="cam-live-note">{t.camPhoneLive}</p>}
+                  {camQr.usage && (
+                    <p className="muted cam-qr-usage">{t.camUsage}: {(camQr.usage.bytes / 1e9).toFixed(1)} / {(camQr.usage.limitBytes / 1e9).toFixed(0)} GB</p>
+                  )}
                   <div className="modal-actions">
                     {!camPeerLive && camQr.exp <= nowMs && (
                       <button type="button" className="primary" onClick={() => openCamQr(true)}>{t.camNewQr}</button>
