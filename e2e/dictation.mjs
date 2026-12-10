@@ -111,7 +111,32 @@ try {
   await host.evaluate(() => window.mockSpeech.onerror({ error: 'not-allowed' }));
   await host.waitForSelector('.dictation-notice');
   assert.equal(await host.$eval(mic, (e) => e.getAttribute('aria-pressed')), 'false');
-  console.log('Passed: Arabic interim and final, student sync without controls, stop and edit, English resume, finalize and reopen');
+
+  // Regression: Chrome resets the SpeechRecognition results list mid-session
+  // after a pause. Previously written text must never disappear.
+  await host.click(mic);
+  await emit([['Now', true]]);
+  await value('مرحباً بكم في درس اليوم! Welcome everyone Now');
+  await emit([['reset phrase', false]]);
+  await value('مرحباً بكم في درس اليوم! Welcome everyone Now reset phrase');
+  await seen('مرحباً بكم في درس اليوم! Welcome everyone Now reset phrase');
+  await emit([['reset phrase', true]]);
+  await value('مرحباً بكم في درس اليوم! Welcome everyone Now reset phrase');
+  await host.click(mic);
+
+  // Resizable frame: dragging the edge narrows the width and the text wraps.
+  await host.waitForSelector('.dictation-frame-handle');
+  const hb = await (await host.$('.dictation-frame-handle')).boundingBox();
+  await host.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+  await host.mouse.down();
+  await host.mouse.move(hb.x - 160, hb.y + hb.height / 2, { steps: 6 });
+  await host.mouse.up();
+  await host.waitForFunction((s) => {
+    const v = document.querySelector(s)?.value || '';
+    return v.includes('\n') && v.replace(/\n/g, ' ').replace(/  +/g, ' ').startsWith('مرحباً بكم في درس اليوم!');
+  }, { timeout: 5000 }, editor);
+  await viewer.waitForFunction(() => (window.seen.at(-1)?.text || '').includes('\n'), { timeout: 5000 });
+  console.log('Passed: Arabic interim and final, student sync without controls, stop and edit, English resume, finalize and reopen, results-reset keeps text, frame drag wraps');
 } finally {
   await browser.close();
 }

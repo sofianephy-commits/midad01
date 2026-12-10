@@ -3342,18 +3342,18 @@ table.matrix td.no {
   outline: 1px solid #60a5fa !important;
   box-shadow: 0 0 0 4px #60a5fa22;
 }
+.dictation-panel {
+  border-top: 1px solid #cbd5e1;
+  padding: 6px;
+  background: #fff;
+}
 .dictation-toolbar {
-  position: absolute;
-  z-index: 10;
+  position: static;
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border: 1px solid #cbd5e1;
-  border-radius: 9px;
-  background: #fff;
   color: #1e293b;
-  box-shadow: 0 3px 12px #0f172a2b;
 }
 .dictation-toolbar button {
   display: grid;
@@ -3400,3 +3400,8 @@ table.matrix td.no {
 .phonecam-stop { background: #dc2626; color: #fff; }
 .phonecam-flip { background: #1e293b; color: #f8fafc; }
 .phonecam-live { padding: 0 16px 12px; font-size: 13px; color: #4ade80; text-align: center; }
+
+/* Dictation wrap frame: teacher-controlled width with drag handle */
+.dictation-frame { position: absolute; z-index: 40; border: 1.5px dashed rgba(37, 99, 235, .55); border-radius: 4px; pointer-events: none; }
+.dictation-frame-handle { position: absolute; top: 50%; inset-inline-end: -6px; transform: translateY(-50%); width: 12px; height: 34px; border-radius: 6px; background: #2563eb; cursor: ew-resize; pointer-events: auto; touch-action: none; box-shadow: 0 1px 4px rgba(2, 6, 23, .3); }
+.dictation-frame-handle:hover { background: #1d4ed8; }

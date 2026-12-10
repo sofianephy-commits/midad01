@@ -1430,7 +1430,12 @@ export default function Room({ roomId, user }) {
             </MainMenu>
           </Excalidraw>
           {api_ && canDraw && perms.text && ["owner", "host", "cohost"].includes(role) && (
-            <TextDictation boardRef={boardRef} isRtl={isRtl} pageId={pageId} />
+            <TextDictation
+              boardRef={boardRef}
+              isRtl={isRtl}
+              pageId={pageId}
+              onEditorOpen={() => { setPropsHidden(false); setPropsCollapsed(false); }}
+            />
           )}
           {(camTrack || camPeerLive) && (
             <PhoneCamTile
