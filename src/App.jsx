@@ -538,7 +538,7 @@ function Dashboard({ user, onLogout, onUserUpdate, unreadCount, onUnreadChange }
                     {isRtl ? <ArrowUpLeft size={14} /> : <ArrowUpRight size={14} />}
                   </button>
                   {r.role === "owner" && (
-                    <>
+                    <div className="room-card-icons">
                       <button
                         type="button"
                         className="icon-sm"
@@ -557,7 +557,7 @@ function Dashboard({ user, onLogout, onUserUpdate, unreadCount, onUnreadChange }
                       >
                         <Trash2 size={14} />
                       </button>
-                    </>
+                    </div>
                   )}
                 </div>
               </div>

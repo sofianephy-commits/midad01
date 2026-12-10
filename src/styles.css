@@ -698,6 +698,12 @@ input.bad {
   border-top: 1px solid var(--line);
 }
 
+.room-card-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .empty-state {
   background: var(--surface);
   border: 1px dashed var(--line-strong);
@@ -3336,12 +3342,6 @@ table.matrix td.no {
 }
 
 
-/* Local-only controls around the existing canvas text editor. */
-.excalidraw textarea.dictation-editor {
-  border-radius: 4px;
-  outline: 1px solid #60a5fa !important;
-  box-shadow: 0 0 0 4px #60a5fa22;
-}
 .add-student-list {
   max-height: 320px;
   overflow-y: auto;
@@ -3431,6 +3431,3 @@ table.matrix td.no {
 .phonecam-live { padding: 0 16px 12px; font-size: 13px; color: #4ade80; text-align: center; }
 
 /* Dictation wrap frame: teacher-controlled width with drag handle */
-.dictation-frame { position: absolute; z-index: 40; border: 1.5px dashed rgba(37, 99, 235, .55); border-radius: 4px; pointer-events: none; }
-.dictation-frame-handle { position: absolute; top: 50%; inset-inline-end: -6px; transform: translateY(-50%); width: 12px; height: 34px; border-radius: 6px; background: #2563eb; cursor: ew-resize; pointer-events: auto; touch-action: none; box-shadow: 0 1px 4px rgba(2, 6, 23, .3); }
-.dictation-frame-handle:hover { background: #1d4ed8; }

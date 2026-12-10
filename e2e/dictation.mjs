@@ -59,7 +59,6 @@ try {
   const viewer = await open(student, false);
   const editor = 'textarea.excalidraw-wysiwyg';
   const mic = '.dictation-toolbar button:first-child';
-  const lang = '.dictation-toolbar button:nth-child(2)';
   const emit = (results) => host.evaluate((results) => {
     const items = results.map(([transcript, isFinal]) => Object.assign([{ transcript }], { isFinal }));
     window.mockSpeech.onresult?.({ results: items });
@@ -77,7 +76,11 @@ try {
   await emit([['مرحبا بكم في درس اليوم', false]]);
   await seen('مرحبا بكم في درس اليوم');
   await value('مرحبا بكم في درس اليوم');
-  assert.equal(await viewer.$('.dictation-toolbar, .dictation-editor'), null);
+  assert.equal(await viewer.$('.dictation-toolbar, .dictation-frame'), null);
+  // Word-like typing: no frame, outline or shadow around the editor.
+  assert.equal(await host.$('.dictation-frame'), null);
+  assert.equal(await host.$eval(editor, (e) => getComputedStyle(e).outlineStyle), 'none');
+  assert.equal(await host.$eval(editor, (e) => getComputedStyle(e).boxShadow), 'none');
   if (process.env.SCREENSHOTS) {
     await host.mouse.move(700, 440);
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -93,9 +96,10 @@ try {
   await host.keyboard.press('End');
   await host.keyboard.type('!');
   await seen('مرحباً بكم في درس اليوم!');
-  await host.click(lang);
+  // No language toggle: the toolbar exposes only the mic, always ar-SA.
+  assert.equal(await host.$$eval('.dictation-toolbar button', (b) => b.length), 1);
   await host.click(mic);
-  assert.equal(await host.evaluate(() => window.mockSpeech.lang), 'en-US');
+  assert.equal(await host.evaluate(() => window.mockSpeech.lang), 'ar-SA');
   await emit([['Welcome', true], ['everyone', false]]);
   await seen('مرحباً بكم في درس اليوم! Welcome everyone');
   await host.mouse.click(660, 420);
@@ -124,19 +128,11 @@ try {
   await value('مرحباً بكم في درس اليوم! Welcome everyone Now reset phrase');
   await host.click(mic);
 
-  // Resizable frame: dragging the edge narrows the width and the text wraps.
-  await host.waitForSelector('.dictation-frame-handle');
-  const hb = await (await host.$('.dictation-frame-handle')).boundingBox();
-  await host.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
-  await host.mouse.down();
-  await host.mouse.move(hb.x - 160, hb.y + hb.height / 2, { steps: 6 });
-  await host.mouse.up();
-  await host.waitForFunction((s) => {
-    const v = document.querySelector(s)?.value || '';
-    return v.includes('\n') && v.replace(/\n/g, ' ').replace(/  +/g, ' ').startsWith('مرحباً بكم في درس اليوم!');
-  }, { timeout: 5000 }, editor);
-  await viewer.waitForFunction(() => (window.seen.at(-1)?.text || '').includes('\n'), { timeout: 5000 });
-  console.log('Passed: Arabic interim and final, student sync without controls, stop and edit, English resume, finalize and reopen, results-reset keeps text, frame drag wraps');
+  // No resizable dictation frame remains: width control happens on the
+  // committed text element through Excalidraw's native selection handles.
+  assert.equal(await host.$('.dictation-frame'), null);
+  assert.equal(await host.$('.dictation-frame-handle'), null);
+  console.log('Passed: Arabic interim and final, student sync without controls, no frame or outline while typing, stop and edit, mic-only toolbar stays ar-SA, finalize and reopen, results-reset keeps text');
 } finally {
   await browser.close();
 }
