@@ -46,6 +46,23 @@ assert.equal(studentRooms.length, 1, 'room appears for student');
 assert.equal(studentRooms[0].id, room.id);
 console.log('Passed: API enrollment, idempotency, authz, student sees room');
 
+// ---- teacher route: enroll into his OWN room only
+const student3 = await account('طالب ثالث ', 'student');
+const other = await account('معلم آخر ', 'teacher');
+assert.equal((await must(`/rooms/${room.id}/members`, 'POST', { userId: student3.id }, teacher.token)).added, true, 'teacher adds student to own room');
+assert.equal((await must(`/rooms/${room.id}/members`, 'POST', { userId: student3.id }, teacher.token)).added, false, 'teacher route idempotent');
+assert.equal((await call(`/rooms/${room.id}/members`, 'POST', { userId: student3.id }, other.token)).status, 404, 'other teacher cannot add to this room');
+assert.equal((await call(`/rooms/${room.id}/members`, 'POST', { userId: student3.id }, student.token)).status, 403, 'student member cannot add');
+assert.equal((await call(`/rooms/${room.id}/members`, 'POST', { userId: student3.id }, student2.token)).status, 404, 'non-member student gets 404');
+assert.equal((await call(`/rooms/${room.id}/members`, 'POST', { userId: teacher.id }, teacher.token)).status, 400, 'teacher target rejected');
+assert.equal((await call(`/rooms/${room.id}/members`, 'POST', { userId: student3.id })).status, 401, 'anonymous rejected');
+const dir = await must('/students', 'GET', undefined, teacher.token);
+assert.ok(dir.users.some((u) => u.id === student3.id), 'teacher student directory lists the student');
+assert.equal((await call('/students', 'GET', undefined, student2.token)).status, 403, 'students cannot read the directory');
+assert.equal((await call('/students', 'GET')).status, 401, 'anonymous directory rejected');
+assert.equal((await must('/rooms', 'GET', undefined, student3.token)).rooms.length, 1, 'teacher-added student sees room');
+console.log('Passed: teacher-route enrollment, scoping, directory authz');
+
 // remove him again for a clean UI pass
 const { rooms: beforeUi } = await must('/rooms', 'GET', undefined, student.token);
 assert.ok(beforeUi.length === 1);
@@ -95,6 +112,28 @@ try {
   console.log('Passed: modal lists students, joined state, search filter');
 
   await p.screenshot({ path: '/tmp/addstudent-modal.png' });
+
+  // ---- teacher panel: same picker on his own room card
+  const tp = await (await browser.createBrowserContext()).newPage();
+  tp.on('pageerror', (err) => console.error('pageerror:', err.message));
+  await tp.setViewport({ width: 1280, height: 800 });
+  const student4 = await account('طالب رابع ', 'student');
+  await tp.evaluateOnNewDocument((token) => {
+    localStorage.setItem('token', token);
+    localStorage.setItem('lang', 'ar');
+  }, teacher.token);
+  await tp.goto(base + '/teacher');
+  await tp.waitForFunction(() => [...document.querySelectorAll('.ucard b')].some((b) => b.textContent === 'غرفة التجربة'), { timeout: 10000 });
+  await tp.click('.ucard button[aria-label="إضافة طالب"]');
+  await tp.waitForSelector('.add-student-list', { timeout: 10000 });
+  await tp.waitForFunction(() => [...document.querySelectorAll('.add-student-row')].some((r) => r.textContent.includes('طالب ثالث') && r.textContent.includes('منضم')), { timeout: 5000 });
+  await tp.evaluate(() => [...document.querySelectorAll('.add-student-row')].find((r) => r.textContent.includes('طالب رابع'))?.querySelector('button')?.click());
+  await tp.waitForFunction(() => [...document.querySelectorAll('.add-student-row')].some((r) => r.textContent.includes('طالب رابع') && r.textContent.includes('منضم')), { timeout: 5000 });
+  const s4rooms = (await must('/rooms', 'GET', undefined, student4.token)).rooms;
+  assert.equal(s4rooms.length, 1, 'teacher-panel-added student sees room');
+  assert.equal(s4rooms[0].id, room.id);
+  await tp.screenshot({ path: '/tmp/addstudent-teacher.png' });
+  console.log('Passed: teacher panel add-student picker');
 } finally {
   await browser.close().catch(() => {});
 }

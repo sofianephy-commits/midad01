@@ -7,7 +7,7 @@ import { useT } from "./i18n.jsx";
 import { useUI } from "./ui.jsx";
 import { api } from "./api.js";
 
-export default function AddStudentModal({ room, users, onAdded, onClose }) {
+export default function AddStudentModal({ room, users, endpoint, onAdded, onClose }) {
   const { t } = useT();
   const ui = useUI();
   const [query, setQuery] = useState("");
@@ -30,7 +30,7 @@ export default function AddStudentModal({ room, users, onAdded, onClose }) {
     if (busyId || inRoom(u)) return;
     setBusyId(u.id);
     try {
-      const r = await api(`/admin/rooms/${room.id}/members`, { method: "POST", body: { userId: u.id } });
+      const r = await api(endpoint || `/admin/rooms/${room.id}/members`, { method: "POST", body: { userId: u.id } });
       if (r.added) {
         setJoined((prev) => new Set(prev).add(u.id));
         ui.toast(t.studentAdded, "success");

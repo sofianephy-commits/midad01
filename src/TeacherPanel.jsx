@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Users,
   UserCheck,
+  UserPlus,
   UserX,
   FolderOpen,
   BarChart3,
@@ -43,6 +44,7 @@ import { useUI } from "./ui.jsx";
 import AccountMenu from "./AccountMenu.jsx";
 import StudentPermsModal from "./StudentPermsModal.jsx";
 import RoomEditModal from "./RoomEditModal.jsx";
+import AddStudentModal from "./AddStudentModal.jsx";
 import BoardGuide from "./BoardGuide.jsx";
 
 const errText = (t, e) => (e && e.code ? t.errors[e.code] || t.err : t.netErr);
@@ -134,6 +136,8 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
   const [roomDrafts, setRoomDrafts] = useState({});
   const [permTarget, setPermTarget] = useState(null); // { roomId, roomName, student }
   const [editingRoom, setEditingRoom] = useState(null);
+  const [addStudentRoom, setAddStudentRoom] = useState(null);
+  const [studentDir, setStudentDir] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
   const load = useCallback(
@@ -153,6 +157,19 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
         .catch((x) => ui.toast(errText(t, x), "error")),
     [pickedInitTab, t]
   );
+
+  const openAddStudent = async (room) => {
+    setAddStudentRoom(room);
+    if (!studentDir) {
+      try {
+        const d = await api("/students");
+        setStudentDir(d.users || []);
+      } catch (x) {
+        setAddStudentRoom(null);
+        ui.toast(errText(t, x), "error");
+      }
+    }
+  };
 
   useEffect(() => {
     if (!canTeach) return;
@@ -761,6 +778,15 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
                         <button
                           type="button"
                           className="icon-sm"
+                          onClick={() => openAddStudent(r)}
+                          title={t.addStudent}
+                          aria-label={t.addStudent}
+                        >
+                          <UserPlus size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-sm"
                           onClick={() => setEditingRoom(r.id)}
                           title={t.edit}
                           aria-label={t.edit}
@@ -1294,6 +1320,15 @@ export default function TeacherPanel({ user, onLogout, onUserUpdate, unreadCount
           apiBase="/rooms"
           onSaved={load}
           onClose={() => setEditingRoom(null)}
+        />
+      )}
+      {addStudentRoom && studentDir && (
+        <AddStudentModal
+          room={addStudentRoom}
+          users={studentDir}
+          endpoint={`/rooms/${addStudentRoom.id}/members`}
+          onAdded={load}
+          onClose={() => setAddStudentRoom(null)}
         />
       )}
     </div>

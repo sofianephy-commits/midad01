@@ -1111,6 +1111,42 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     }
     json(res, 200, { roomId: r.id });
   }, true);
+  // Teacher directory of approved student accounts (for the add-student
+  // picker in the teacher panel). Names + room membership flags only.
+  route("GET", /^\/api\/students$/, async (req, res, u) => {
+    if (!u.is_admin && u.account_role !== "teacher") return json(res, 403, { error: "forbidden" });
+    purgeExpiredTrials();
+    const byUser = new Map();
+    for (const m of q.adminMemberships.all()) {
+      const list = byUser.get(m.user_id) || [];
+      list.push({ roomId: m.room_id, banned: !!m.banned, pending: !!m.pending });
+      byUser.set(m.user_id, list);
+    }
+    const users = q.adminList.all()
+      .filter((x) => x.approved && !x.is_admin && (x.account_role || "student") === "student")
+      .map((x) => ({ id: x.id, name: x.name, approved: true, isAdmin: false, accountRole: "student", rooms: byUser.get(x.id) || [] }));
+    json(res, 200, { users });
+  }, true);
+  // Teacher enrolls a registered student directly into his own room (same
+  // picker as the admin one; scoped to rooms the actor manages).
+  route("POST", /^\/api\/rooms\/([\w-]+)\/members$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const actor = r && q.member.get(r.id, u.id);
+    if (!r || !actor || actor.banned) return json(res, 404, { error: "not_found" });
+    if (!can(actor.role, "manage")) return json(res, 403, { error: "forbidden" });
+    const { userId } = await readBody(req);
+    const tgt = typeof userId === "string" ? q.userRow.get(userId) : null;
+    if (!tgt) return json(res, 404, { error: "user_not_found" });
+    if (tgt.is_admin || (tgt.account_role || "student") !== "student" || !tgt.approved) return json(res, 400, { error: "not_a_student" });
+    const existing = q.member.get(r.id, tgt.id);
+    if (existing) {
+      if (existing.banned) return json(res, 400, { error: "user_banned" });
+      if (existing.pending) { admitMember(r.id, tgt.id); return json(res, 200, { added: true }); }
+      return json(res, 200, { added: false });
+    }
+    if (q.members.all(r.id).length >= config.maxParticipants * 10) return json(res, 403, { error: "room_full" });
+    q.insMember.run(r.id, tgt.id, "participant");
+    json(res, 200, { added: true });
+  }, true);
   route("PATCH", /^\/api\/rooms\/([\w-]+)\/members\/([\w-]+)$/, async (req, res, u, m) => {
     const r = q.roomById.get(m[1]); const actor = r && q.member.get(r.id, u.id);
     const target = r && q.member.get(r.id, m[2]);
