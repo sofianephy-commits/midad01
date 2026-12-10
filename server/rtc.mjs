@@ -145,7 +145,25 @@ export function createRtc(env = process.env) {
       return { sessionId, iceServers, peers: cfPeers(roomId) };
     },
 
-    async cfTracksNew(roomId, userId, p, payload) {
+    // Phone-camera companion: separate SFU session under a synthetic id so the
+    // teacher's own session (same account) is never replaced. Camera-only.
+    async cfJoinCam(roomId, camUserId, camName) {
+      if (!cfConfigured) { const err = new Error("rtc_not_configured"); err.status = 503; throw err; }
+      const m = roomMap(roomId, true);
+      const prev = m.get(camUserId);
+      if (prev) {
+        const mids = Object.values(prev.tracks || {}).map((t) => t?.mid);
+        m.delete(camUserId);
+        cfForceCloseMids(prev.sessionId, mids);
+      }
+      const res = await cfCall("POST", `/apps/${encodeURIComponent(cfAppId)}/sessions/new`);
+      m.set(camUserId, { userId: camUserId, name: camName || "كاميرا الجوال", sessionId: res.sessionId, tracks: {}, speaking: false });
+      const iceServers = await cfIceServers();
+      emitPeers(roomId);
+      return { sessionId: res.sessionId, iceServers };
+    },
+
+    async cfTracksNew(roomId, userId, p, payload, forceCam = false) {
       const m = roomMap(roomId);
       const peer = m?.get(userId);
       if (!peer || !payload || payload.sessionId !== peer.sessionId) {
@@ -155,7 +173,7 @@ export function createRtc(env = process.env) {
       if (!reqTracks.length) {
         const err = new Error("missing_tracks"); err.status = 400; throw err;
       }
-      const allow = allowedKinds(p);
+      const allow = forceCam ? new Set(["cam"]) : allowedKinds(p);
       const localKinds = [];
       const knownSessionIds = new Set([...m.values()].map((x) => x.sessionId));
       const cleanTracks = reqTracks.map((tr) => {

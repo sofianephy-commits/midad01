@@ -277,7 +277,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
     let st = live.get(roomId);
     if (st) return st;
     const started = Date.now();
-    st = { pages: new Map(), clients: new Set(), dirty: new Set(), timer: null, sessionStartedAt: started, pausedAt: started };
+    st = { pages: new Map(), clients: new Set(), dirty: new Set(), timer: null, sessionStartedAt: started, pausedAt: started, camTile: null };
     for (const p of q.pages.all(roomId)) {
       st.pages.set(p.id, { name: p.name, els: new Map(JSON.parse(p.elements).map((e) => [e.id, e])) });
     }
@@ -1004,6 +1004,67 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
   route("PUT", /^\/api\/rooms\/([\w-]+)\/cf\/renegotiate$/, cfRun(async (_, req, u, rid0) => rtc.cfRenegotiate(rid0, u.id, await readBody(req))), true);
   route("PUT", /^\/api\/rooms\/([\w-]+)\/cf\/tracks\/close$/, cfRun(async (_, req, u, rid0) => rtc.cfTracksClose(rid0, u.id, await readBody(req))), true);
   route("POST", /^\/api\/rooms\/([\w-]+)\/cf\/state$/, cfRun(async (_, req, u, rid0) => ({ ok: await rtc.cfState(rid0, u.id, await readBody(req)) })), true);
+
+  // ---------- phone camera companion: teacher mints a one-time short-lived link,
+  // the phone redeems it without any login for a camera-only SFU session under a
+  // synthetic peer id ("<userId>:cam"), so the one-device-per-account login rule
+  // and the teacher's own media session are never touched.
+  const camLinks = new Map(); // token -> { roomId, camUserId, exp, used }
+  const camLinkForRoom = (roomId) => { for (const e of camLinks.entries()) if (e[1].roomId === roomId) return e; return null; };
+  const camDrop = (roomId) => {
+    const ent = camLinkForRoom(roomId);
+    if (!ent) return;
+    camLinks.delete(ent[0]);
+    if (rtc.provider === "cloudflare") rtc.remove(roomId, ent[1].camUserId).catch(() => {});
+  };
+  const camCtx = (res, token, needUsed) => {
+    const ent = camLinks.get(token);
+    if (!ent || ent.exp < Date.now() || (needUsed && !ent.used)) { json(res, 410, { error: "cam_link_expired" }); return null; }
+    if (rtc.provider !== "cloudflare") { json(res, 503, { error: "rtc_not_configured" }); return null; }
+    return ent;
+  };
+  route("POST", /^\/api\/rooms\/([\w-]+)\/cam-link$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem || mem.banned || mem.pending) return json(res, 404, { error: "not_found" });
+    if (!can(mem.role, "manage")) return json(res, 403, { error: "forbidden" });
+    if (rtc.provider !== "cloudflare") return json(res, 503, { error: "rtc_not_configured" });
+    camDrop(r.id); // one active link per room: a new QR revokes the old and any live companion
+    const token = rid(24);
+    camLinks.set(token, { roomId: r.id, camUserId: u.id + ":cam", exp: Date.now() + 120_000, used: false });
+    json(res, 200, { token, expiresIn: 120 });
+  }, true);
+  route("DELETE", /^\/api\/rooms\/([\w-]+)\/cam-link$/, async (req, res, u, m) => {
+    const r = q.roomById.get(m[1]); const mem = r && q.member.get(r.id, u.id);
+    if (!r || !mem || mem.banned || mem.pending) return json(res, 404, { error: "not_found" });
+    if (!can(mem.role, "manage")) return json(res, 403, { error: "forbidden" });
+    camDrop(r.id);
+    json(res, 200, { ok: true });
+  }, true);
+  route("POST", /^\/api\/cam\/([\w-]+)\/session$/, async (req, res, u, m) => {
+    const ent = camCtx(res, m[1], false);
+    if (!ent) return;
+    if (ent.used) return json(res, 410, { error: "cam_link_expired" });
+    ent.used = true; ent.exp = Date.now() + 3 * 3600_000;
+    try { json(res, 200, await rtc.cfJoinCam(ent.roomId, ent.camUserId)); }
+    catch (e) { camLinks.delete(m[1]); json(res, e.status || 400, { error: e.message || "cf_sfu_error" }); }
+  });
+  route("POST", /^\/api\/cam\/([\w-]+)\/tracks\/new$/, async (req, res, u, m) => {
+    const ent = camCtx(res, m[1], true);
+    if (!ent) return;
+    try { json(res, 200, await rtc.cfTracksNew(ent.roomId, ent.camUserId, null, await readBody(req), true)); }
+    catch (e) { json(res, e.status || 400, { error: e.message || "cf_sfu_error" }); }
+  });
+  route("PUT", /^\/api\/cam\/([\w-]+)\/renegotiate$/, async (req, res, u, m) => {
+    const ent = camCtx(res, m[1], true);
+    if (!ent) return;
+    try { json(res, 200, await rtc.cfRenegotiate(ent.roomId, ent.camUserId, await readBody(req))); }
+    catch (e) { json(res, e.status || 400, { error: e.message || "cf_sfu_error" }); }
+  });
+  route("PUT", /^\/api\/cam\/([\w-]+)\/close$/, async (req, res, u, m) => {
+    const ent = camLinks.get(m[1]);
+    if (ent) camDrop(ent.roomId);
+    json(res, 200, { ok: true });
+  });
   route("GET", /^\/api\/join\/([\w-]+)$/, async (req, res, u, m) => {
     purgeExpiredTrials();
     const r = q.roomByToken.get(m[1]);
@@ -1178,6 +1239,7 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
       chat: q.chatRows.all(roomId).reverse(),
       pages: [...st.pages.entries()].map(([id, p]) => ({ id, name: p.name, elements: [...p.els.values()] })),
       files: q.files.all(roomId), peers: dedupPresence(st), avPeers: rtc.provider === "cloudflare" ? rtc.cfPeers(roomId) : [],
+      camTile: st.camTile || null,
     });
     if (!ws.hidden) broadcast(st, { t: "presence", peers: dedupPresence(st) }, ws);
 
@@ -1277,10 +1339,22 @@ export function createApp({ dbPath, distDir = "./dist", log = console, env = pro
           if (!ws.perms.manage) return deny("end");
           roomGates.delete(roomId);
           closeSessionLog(st);
+          camDrop(roomId);
           broadcast(st, { t: "ended", reason: "ended" }); rtc.end(roomId);
           for (const c of [...st.clients]) c.close(4003, "ended"); break;
         }
         case "hand": if (!ws.hidden) { ws.hand = !!m.up; broadcast(st, { t: "presence", peers: dedupPresence(st) }); } break;
+        case "cam-tile": {
+          if (!ws.perms.manage) return deny("manage");
+          if (m.tile === null) { st.camTile = null; broadcast(st, { t: "cam-tile", tile: null }); break; }
+          const t0 = m.tile || {}; const num = (v, d) => { const n = +v; return Number.isFinite(n) ? n : d; };
+          const clamp01 = (v, d) => Math.min(1, Math.max(0, num(v, d)));
+          const w = Math.min(0.9, Math.max(0.12, num(t0.w, 0.26)));
+          const h = Math.min(0.9, Math.max(0.12, num(t0.h, 0.34)));
+          st.camTile = { x: Math.min(1 - w, clamp01(t0.x, 0.04)), y: Math.min(1 - h, clamp01(t0.y, 0.06)), w, h };
+          broadcast(st, { t: "cam-tile", tile: st.camTile });
+          break;
+        }
         case "view":
           // host-initiated view sync; only managers may broadcast it, and clients opt in to follow it
           if (!ws.perms.manage) return deny("view");

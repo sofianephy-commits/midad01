@@ -97,7 +97,7 @@ function Tile({ p, pinned, onPin, you, speakerMuted, onAudioBlocked }) {
   );
 }
 
-export default function Av({ roomId, user, perms, t, event, avPeers, autoJoin = false, onNotice, onState, onNeedAudioUnlock }) {
+export default function Av({ roomId, user, perms, t, event, avPeers, autoJoin = false, onNotice, onState, onNeedAudioUnlock, onCamTrack }) {
   const ui = useUI();
   const [provider, setProvider] = useState(null);
   const [video, setVideo] = useState(false);
@@ -125,6 +125,29 @@ export default function Av({ roomId, user, perms, t, event, avPeers, autoJoin = 
   permsRef.current = perms;
   avPeersRef.current = avPeers;
   onUnlockRef.current = onNeedAudioUnlock;
+
+  // Surface the phone-camera companion's video track to the board tile.
+  const onCamTrackRef = useRef(onCamTrack);
+  onCamTrackRef.current = onCamTrack;
+  useEffect(() => {
+    if (!onCamTrack) return;
+    let last = null;
+    const check = () => {
+      const r = room.current;
+      let tr = null;
+      if (r) {
+        for (const p of r.remoteParticipants.values()) {
+          if (!String(p.identity).endsWith(":cam")) continue;
+          const pub = p.getTrackPublication(Track.Source.Camera);
+          if (pub?.track && !pub.isMuted) tr = pub.track;
+        }
+      }
+      if (tr !== last) { last = tr; onCamTrackRef.current?.(tr); }
+    };
+    check();
+    const iv = setInterval(check, 1200);
+    return () => { clearInterval(iv); if (last) onCamTrackRef.current?.(null); };
+  }, [onCamTrack]);
 
   const refresh = useCallback(() => {
     const r = room.current;

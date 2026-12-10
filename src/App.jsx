@@ -20,6 +20,7 @@ import {
 import { api, getToken, setToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
 import Room from "./Room.jsx";
+import PhoneCam from "./PhoneCam.jsx";
 import Admin from "./Admin.jsx";
 import TeacherPanel from "./TeacherPanel.jsx";
 import AccountMenu from "./AccountMenu.jsx";
@@ -668,6 +669,10 @@ export default function App() {
 
   const room = path.match(/^\/r\/([\w-]+)/);
   const join = path.match(/^\/join\/([\w-]+)/);
+  const cam = path.match(/^\/cam\/([\w-]+)/);
+
+  // Phone-camera companion: standalone page, no account or login involved.
+  if (cam) return <PhoneCam token={cam[1]} />;
 
   if (user === undefined) return null;
   if (!user) return (

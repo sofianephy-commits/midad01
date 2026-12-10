@@ -60,7 +60,10 @@ import {
   VolumeX,
   Mic,
   MicOff,
+  Smartphone,
+  Video,
 } from "lucide-react";
+import QRCode from "qrcode";
 import { api, getToken, nav } from "./api.js";
 import { useT } from "./i18n.jsx";
 import Av from "./Av.jsx";
@@ -101,6 +104,68 @@ const hashId = (id) => {
 const colorOf = (id) => COLORS[hashId(String(id || "")) % COLORS.length];
 const NO_PERMS = {};
 
+// Live phone-camera tile floating over the board. The teacher drags and
+// resizes it; its geometry is broadcast to the room so every student sees it
+// in the same spot. Students get a read-only view.
+function PhoneCamTile({ track, tile, canMove, onChange, waitingText, title }) {
+  const vref = useRef(null);
+  const rootRef = useRef(null);
+  const liveTile = useRef(tile);
+  liveTile.current = tile;
+
+  useEffect(() => {
+    const el = vref.current;
+    if (el && track) { track.attach(el); return () => track.detach(el); }
+  }, [track]);
+
+  const dragStart = (e, resize) => {
+    if (!canMove) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = rootRef.current?.parentElement?.getBoundingClientRect();
+    if (!box || !box.width || !box.height) return;
+    const start = { px: e.clientX, py: e.clientY, ...liveTile.current };
+    const clamp01 = (v) => Math.min(1, Math.max(0, v));
+    const move = (ev) => {
+      const t0 = liveTile.current;
+      let next;
+      if (resize) {
+        const w = Math.min(0.9, Math.max(0.12, start.w + (ev.clientX - start.px) / box.width));
+        const h = Math.min(0.9, Math.max(0.12, start.h + (ev.clientY - start.py) / box.height));
+        next = { ...t0, w, h };
+      } else {
+        next = {
+          ...t0,
+          x: Math.min(1 - t0.w, clamp01(start.x + (ev.clientX - start.px) / box.width)),
+          y: Math.min(1 - t0.h, clamp01(start.y + (ev.clientY - start.py) / box.height)),
+        };
+      }
+      onChange(next, false);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      onChange(liveTile.current, true);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      className={"cam-tile" + (canMove ? " can-move" : "")}
+      style={{ left: tile.x * 100 + "%", top: tile.y * 100 + "%", width: tile.w * 100 + "%", height: tile.h * 100 + "%" }}
+      onPointerDown={(e) => dragStart(e, false)}
+      title={title}
+    >
+      <div className="cam-tile-badge"><Video size={11} /></div>
+      {track ? <video ref={vref} autoPlay playsInline muted /> : <div className="cam-tile-waiting">{waitingText}</div>}
+      {canMove && <div className="cam-tile-resize" onPointerDown={(e) => dragStart(e, true)} />}
+    </div>
+  );
+}
+
 export default function Room({ roomId, user }) {
   const { t, lang, theme, toggleTheme } = useT();
   const ui = useUI();
@@ -129,6 +194,11 @@ export default function Room({ roomId, user }) {
   const [busy, setBusy] = useState(false);
   const [avEvent, setAvEvent] = useState(null);
   const [avPeers, setAvPeers] = useState([]);
+  const [camTrack, setCamTrack] = useState(null);
+  const [camTile, setCamTile] = useState(null);
+  const [camQr, setCamQr] = useState(null);
+  const camTileRef = useRef(null);
+  const camTileTimer = useRef(null);
   const [menu, setMenu] = useState(null); // null | "insert" | "export"
   const [showLatex, setShowLatex] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -270,6 +340,7 @@ export default function Room({ roomId, user }) {
           permsRef.current = m.perms;
           setPeers(m.peers);
           setAvPeers(m.avPeers || []);
+          setCamTile(m.camTile || null);
           setChat(m.chat || []);
           setRoomInfo((r) => ({ ...r, name: m.name, locked: m.locked, chatOff: m.chatOff }));
           if (m.timer) {
@@ -378,6 +449,8 @@ export default function Room({ roomId, user }) {
           refreshMembers();
         } else if (m.t === "av-peers") {
           setAvPeers(m.peers || []);
+        } else if (m.t === "cam-tile") {
+          setCamTile(m.tile || null);
         } else if (m.t === "muted-by-host" || m.t === "mic-invite") {
           setAvEvent({ ...m, n: Math.random() });
         } else if (m.t === "denied") {
@@ -861,6 +934,33 @@ export default function Room({ roomId, user }) {
     setHand(!hand);
   };
 
+  // Phone camera: teacher mints a one-time QR link; the companion publishes a
+  // camera-only track which shows up as a movable tile on the board.
+  const camPeerLive = avPeers.some((p) => String(p.userId || "").endsWith(":cam") && p.tracks?.cam?.trackName);
+  const openCamQr = async (fresh) => {
+    if (camQr && !fresh) { setCamQr(null); return; }
+    try {
+      const d = await api(`/rooms/${roomId}/cam-link`, { method: "POST" });
+      const url = `${location.origin}/cam/${d.token}`;
+      const qrData = await QRCode.toDataURL(url, { width: 512, margin: 1 });
+      setCamQr({ url, qrData, exp: Date.now() + d.expiresIn * 1000 });
+    } catch (e) {
+      flash((e && e.code && t.errors[e.code]) || t.err, "error");
+    }
+  };
+  const stopCam = async () => {
+    await api(`/rooms/${roomId}/cam-link`, { method: "DELETE" }).catch(() => {});
+    send({ t: "cam-tile", tile: null });
+    setCamQr(null);
+  };
+  const camTileChange = (tile, final) => {
+    setCamTile(tile);
+    camTileRef.current = tile;
+    const sendIt = () => send({ t: "cam-tile", tile: camTileRef.current });
+    if (final) { clearTimeout(camTileTimer.current); camTileTimer.current = null; sendIt(); }
+    else if (!camTileTimer.current) camTileTimer.current = setTimeout(() => { camTileTimer.current = null; sendIt(); }, 150);
+  };
+
   const orderedPeers = [...peers].sort(
     (a, b) => (a.role === "owner" ? 0 : a.role === "supervisor" ? 1 : 2) - (b.role === "owner" ? 0 : b.role === "supervisor" ? 1 : 2)
   );
@@ -1103,6 +1203,18 @@ export default function Room({ roomId, user }) {
             </div>
           )}
 
+          {manage && (
+            <button
+              type="button"
+              className={"ghost sm" + (camQr ? " active-tool" : "")}
+              onClick={() => openCamQr()}
+              title={t.camPhone}
+            >
+              <Smartphone size={16} />
+              <span className="hide-md">{t.camPhone}</span>
+            </button>
+          )}
+
           {perms.export && (
             <div className="menu-wrap" onClick={(e) => e.stopPropagation()}>
               <button
@@ -1147,6 +1259,7 @@ export default function Room({ roomId, user }) {
             autoJoin={roomReady}
             onNotice={flash}
             onNeedAudioUnlock={handleNeedAudioUnlock}
+            onCamTrack={setCamTrack}
           />
           )}
 
@@ -1316,6 +1429,49 @@ export default function Room({ roomId, user }) {
           </Excalidraw>
           {api_ && canDraw && perms.text && ["owner", "host", "cohost"].includes(role) && (
             <TextDictation boardRef={boardRef} isRtl={isRtl} pageId={pageId} />
+          )}
+          {(camTrack || camPeerLive) && (
+            <PhoneCamTile
+              track={camTrack}
+              tile={camTile || { x: 0.04, y: 0.06, w: 0.26, h: 0.34 }}
+              canMove={manage}
+              waitingText={t.camWaiting}
+              title={manage ? t.camTileTitle : ""}
+              onChange={camTileChange}
+            />
+          )}
+          {camQr && (
+            <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setCamQr(null); }}>
+              <div className="modal-card cam-qr-card" role="dialog" aria-modal="true" aria-label={t.camPhone}>
+                <div className="modal-head">
+                  <h3>{t.camPhone}</h3>
+                  <button type="button" className="icon-sm ghost" onClick={() => setCamQr(null)} aria-label={t.back}>
+                    <X size={16} />
+                  </button>
+                </div>
+                <div className="cam-qr-body">
+                  {!camPeerLive && camQr.exp > nowMs && (
+                    <>
+                      <img className="cam-qr-img" src={camQr.qrData} alt={t.camPhone} />
+                      <p className="muted cam-qr-hint">{t.camPhoneHint}</p>
+                      <p className="muted">{t.camQrExpires} {Math.max(0, Math.ceil((camQr.exp - nowMs) / 1000))}s</p>
+                    </>
+                  )}
+                  {!camPeerLive && camQr.exp <= nowMs && (
+                    <p className="muted cam-qr-hint">{t.errors.cam_link_expired}</p>
+                  )}
+                  {camPeerLive && <p className="cam-live-note">{t.camPhoneLive}</p>}
+                  <div className="modal-actions">
+                    {!camPeerLive && camQr.exp <= nowMs && (
+                      <button type="button" className="primary" onClick={() => openCamQr(true)}>{t.camNewQr}</button>
+                    )}
+                    {camPeerLive && (
+                      <button type="button" className="danger" onClick={stopCam}>{t.camStop}</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
           )}
           {gridOn && <div className="board-grid" ref={gridRef} aria-hidden="true" />}
           {rotHandle && canDraw && (
