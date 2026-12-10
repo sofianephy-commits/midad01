@@ -153,7 +153,26 @@ try {
     return t && t.width < w - 100 && (t.text || '').includes('\n');
   }, { timeout: 5000 }, tel.width);
   assert.equal((await lastText()).fontSize, fsBefore, 'width resize rewraps, font size unchanged');
-  // The frame survives the resize; Delete removes the element as a tombstone.
+  // The custom dimensions persist: deselect, wait, reselect — the frame keeps
+  // the resized width and the wrapped layout (Excalidraw autoResize is off).
+  // Let the drag's final scene update + broadcast settle before recording the
+  // resized width (the last pointermove patch can land after mouse.up).
+  await new Promise((r) => setTimeout(r, 900));
+  const wResized = (await lastText()).width;
+  await host.mouse.click(cnv.x + 40, cnv.y + 400);
+  await host.waitForSelector('.textbox-frame', { hidden: true });
+  await new Promise((r) => setTimeout(r, 800));
+  const t2 = await lastText();
+  assert.ok(Math.abs(t2.width - wResized) < 2, `deselect keeps resized width (${Math.round(t2.width)} vs ${Math.round(wResized)})`);
+  const cnv2 = await (await host.$('canvas.interactive')).boundingBox();
+  await host.mouse.click(cnv2.x + t2.x + t2.width / 2, cnv2.y + t2.y + t2.height / 2);
+  await host.waitForSelector('.textbox-frame');
+  await new Promise((r) => setTimeout(r, 600));
+  const t3 = await lastText();
+  assert.ok(Math.abs(t3.width - wResized) < 2, `reselect keeps resized width (${Math.round(t3.width)} vs ${Math.round(wResized)})`);
+  assert.ok((t3.text || '').includes('\n'), 'reselect keeps the wrapped layout');
+  assert.equal(t3.autoResize, false, 'resized box stays manual (autoResize off)');
+  // Delete removes the element as a tombstone.
   await host.waitForSelector('.textbox-frame');
   await host.keyboard.press('Delete');
   await viewer.waitForFunction(() => window.seen.filter((x) => x.type === 'text').at(-1)?.isDeleted === true, { timeout: 5000 });

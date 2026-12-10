@@ -77,6 +77,10 @@ export default function TextBoxFrame({ boardRef, api, pageId }) {
       width: newWidth,
       text: lines.join("\n"),
       height: draggedHeight != null ? Math.max(draggedHeight, contentH) : contentH,
+      // A manually sized box must opt out of Excalidraw's auto-fit, otherwise
+      // its font-metrics refresh re-measures originalText and silently
+      // restores the original single-line width.
+      autoResize: false,
     };
   };
 
