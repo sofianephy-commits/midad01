@@ -1481,16 +1481,12 @@ export default function Room({ roomId, user }) {
                     <>
                       <img className="cam-qr-img" src={camQr.qrData} alt={t.camPhone} />
                       <p className="muted cam-qr-hint">{t.camPhoneHint}</p>
-                      <p className="muted">{t.camQrExpires} {Math.max(0, Math.ceil((camQr.exp - nowMs) / 1000))}s</p>
                     </>
                   )}
                   {!camPeerLive && camQr.exp <= nowMs && (
                     <p className="muted cam-qr-hint">{t.errors.cam_link_expired}</p>
                   )}
                   {camPeerLive && <p className="cam-live-note">{t.camPhoneLive}</p>}
-                  {camQr.usage && (
-                    <p className="muted cam-qr-usage">{t.camUsage}: {(camQr.usage.bytes / 1e9).toFixed(1)} / {(camQr.usage.limitBytes / 1e9).toFixed(0)} GB</p>
-                  )}
                   <div className="modal-actions">
                     {!camPeerLive && camQr.exp <= nowMs && (
                       <button type="button" className="primary" onClick={() => openCamQr(true)}>{t.camNewQr}</button>
